@@ -187,11 +187,15 @@ The code is written and maintained by AI agents under the rules in
 [AGENTS.md](AGENTS.md): no `unsafe`, no panics in normal code, tests for
 every command and fix, and no new dependencies without approval.
 
-To publish a release, open the Actions tab, pick **Release** and click
-**Run workflow** on `main`: it runs the gate, builds, and publishes
-`v<version from Cargo.toml>` with the zip. Pushing a matching tag
-(`git tag v0.1.0 && git push origin v0.1.0`) does the same. Bump `version`
-in `Cargo.toml` before the next release.
+To publish a release, open the Actions tab, pick **Release**, click
+**Run workflow** on `main` and choose the bump: `patch` (the default,
+0.1.0 → 0.1.1), `minor` (→ 0.2.0), `major` (→ 1.0.0) or `none` (release the
+version already in `Cargo.toml`). The workflow writes the new version into
+`Cargo.toml` and `Cargo.lock`, runs the gate, builds, pushes a
+`Release vX.Y.Z` commit to `main` and publishes the release with the zip on
+that commit. Nothing is pushed if the gate or the build fails. Pushing a
+matching tag yourself (`git tag v0.1.0 && git push origin v0.1.0`) releases
+the version in `Cargo.toml` without bumping it.
 
 ## License
 
