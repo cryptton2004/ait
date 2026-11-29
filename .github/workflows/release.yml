@@ -1,10 +1,15 @@
 # Publishes a GitHub Release with the ait zip. Two ways to start it:
-#   1. Actions tab -> Release -> "Run workflow" (on main). The release is
-#      named after the version in Cargo.toml (v0.1.0) and the tag is created
-#      on the commit that was built.
+#   1. Actions tab -> Release -> "Run workflow" (on main), choosing a bump:
+#        patch (default) 0.1.0 -> 0.1.1, minor 0.1.0 -> 0.2.0,
+#        major 0.1.0 -> 1.0.0, or none (release the version already in
+#        Cargo.toml, e.g. after bumping it by hand).
+#      The workflow writes the new version into Cargo.toml and Cargo.lock,
+#      runs the gate, builds, pushes a "Release vX.Y.Z" commit to main and
+#      creates the tag and release on that commit. Nothing is pushed if the
+#      gate or the build fails, or if main moved while the run was going.
 #   2. Push a version tag yourself: git tag v0.1.0 && git push origin v0.1.0
-#      (the tag must match the version in Cargo.toml).
-# A version can be released once: bump `version` in Cargo.toml for the next.
+#      (the tag must match the version in Cargo.toml; nothing is bumped).
+# A version can be released once.
 # Users download the zip from the repository's "Releases" page
 # (…/releases/latest always points at the newest one).
 name: Release
@@ -13,6 +18,12 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump (none = release the version in Cargo.toml as is)"
+        type: choice
+        options: [patch, minor, major, none]
+        default: patch
 
 permissions:
   contents: write
@@ -36,6 +47,32 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
 
+      - name: Bump the version
+        if: github.event_name == 'workflow_dispatch' && inputs.bump != 'none'
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Run the Release workflow on main to bump the version" >&2
+            exit 1
+          fi
+          old="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          IFS=. read -r major minor patch <<< "$old"
+          case "$BUMP" in
+            major) new="$((major + 1)).0.0" ;;
+            minor) new="$major.$((minor + 1)).0" ;;
+            patch) new="$major.$minor.$((patch + 1))" ;;
+            *) echo "Unknown bump: $BUMP" >&2; exit 1 ;;
+          esac
+          echo "Bumping $old -> $new"
+          # Cargo.toml: the first `version = ` line is the [package] one.
+          sed -i "0,/^version = \"$old\"/s//version = \"$new\"/" Cargo.toml
+          # Cargo.lock: the version line right after `name = "ait"`.
+          sed -i "/^name = \"ait\"$/{n;s/^version = \"$old\"$/version = \"$new\"/}" Cargo.lock
+          git diff --stat
+          [ "$(git diff --numstat | wc -l)" -eq 2 ] || { echo "Expected Cargo.toml and Cargo.lock to change" >&2; exit 1; }
+          echo "BUMPED=1" >> "$GITHUB_ENV"
+
       - name: Work out the version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,8 +94,9 @@ jobs:
           cargo clippy --all-targets --all-features -- -D warnings
           cargo test --all-targets
 
+      # --locked fails the run if Cargo.lock no longer matches Cargo.toml.
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Package
         run: |
@@ -75,10 +113,21 @@ jobs:
           sha256sum "$name.zip" > "$name.zip.sha256"
           ls -la
 
+      # Only after the gate and the build passed. A plain push: if main moved
+      # meanwhile it is refused and no release is made (run again).
+      - name: Push the version bump to main
+        if: env.BUMPED == '1'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release $VERSION"
+          git push origin HEAD:main
+          echo "RELEASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # --target creates the tag on the built commit when it does not exist yet.
           gh release create "$VERSION" dist/*.zip dist/*.sha256 \
-            --target "$GITHUB_SHA" --title "ait $VERSION" --generate-notes
+            --target "${RELEASE_SHA:-$GITHUB_SHA}" --title "ait $VERSION" --generate-notes
