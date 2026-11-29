@@ -129,6 +129,7 @@ explains the workflow; `ait help` lists every option.
 | `verify` | `{"ok", "claim"}` |
 | `release` | `{"released": id}` |
 | `done` | `{"issue", "rollup"}` |
+| `reopen` | `{"issue", "from", "reviews_reset": [id], "rollup", "claim", "latest_handoff", "branch"}` (`claim` and `latest_handoff` are null without `--claim`) |
 | `ship` | `{"released": [id], "ref", "warnings": [string]}` |
 | `note` | `{"note": {"id", "issue", "kind", "body", "session", "generation", "at", "at_ms"}}` |
 | `handoff` | `{"handoff"}` (saving) or `{"id", "handoff"}` (reading; `handoff` is null when there is none) |

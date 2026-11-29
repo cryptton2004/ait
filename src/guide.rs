@@ -41,6 +41,9 @@ Claims (need AIT_SESSION or --as)
   verify <ID> --gen N                   check you still hold that generation
   release <ID> [--gen N] [--force]      give the issue back
   done <ID> --summary \"...\" --gen N [--ran \"model, effort\"] [--force]
+  reopen <ID> --reason \"what is left\" [--claim [--lease 2d]] [--force]
+                                        send reviewed or done work back to ready;
+                                        its passed reviews run again
   note/handoff/state/edit by anyone but the live claimant need --force
 
 Context
@@ -96,6 +99,9 @@ ait for agents - the whole workflow
    when they all are). Otherwise:
                  ait done <ID> --summary \"what was delivered\" --gen GEN --ran \"model, effort\"
    Or give it back: ait release <ID> --gen GEN
+   More to do on an issue that is already in review or done? Do not open a new
+   issue or set its state by hand: ait reopen <ID> --reason \"...\" --claim
+   (new GEN in claim.generation; its passed reviews run again).
 7. STALE_GENERATION or NOT_CLAIMANT means someone took the issue over after your
    lease expired: stop work on it, do not overwrite their work.
 Merges into main that complete an issue end with the trailer `Issue-ID: <ID>`
