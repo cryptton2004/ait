@@ -943,3 +943,149 @@ fn demo_backlog_imports_and_checks_clean() {
     };
     assert_eq!((count("release"), count("milestone")), (3, 3));
 }
+
+/// Agents asked for a sanctioned way to put more work on a reviewed or done
+/// issue (2026-11-29): `claim` refuses those states and setting the state by
+/// hand is against their rules, so `ait reopen` does it.
+#[test]
+fn reopen_sends_reviewed_and_done_work_back() {
+    let t = T::new("reopen");
+    t.ok(None, &["add", "CORE", "work"]);
+    t.ok(
+        None,
+        &[
+            "add",
+            "CORE",
+            "review",
+            "--type",
+            "review",
+            "--parent",
+            "CORE-1-00",
+        ],
+    );
+    t.ok(Some("a1"), &["claim", "CORE-1-00"]);
+    t.ok(
+        Some("a1"),
+        &["state", "CORE-1-00", "in_review", "--gen", "1"],
+    );
+    t.ok(Some("r1"), &["claim", "CORE-1-01"]);
+    t.ok(
+        Some("r1"),
+        &["done", "CORE-1-01", "--summary", "LGTM", "--gen", "1"],
+    );
+    // Reviewed (in review, all reviews passed): claim refuses, reopen works.
+    assert_eq!(
+        t.err(Some("a1"), &["claim", "CORE-1-00"]).1,
+        "INVALID_STATE"
+    );
+    let (code, e) = t.err(Some("a1"), &["reopen", "CORE-1-00"]);
+    assert_eq!((code, e.as_str()), (2, "USAGE"));
+    let v = t.ok(
+        Some("a1"),
+        &[
+            "reopen",
+            "CORE-1-00",
+            "--reason",
+            "narrow the parser",
+            "--claim",
+        ],
+    );
+    assert_eq!(v["from"], "in_review");
+    assert_eq!(v["issue"]["state"], "ready");
+    assert_eq!(v["issue"]["reason"], "narrow the parser");
+    assert_eq!(v["claim"]["generation"], 2);
+    assert_eq!(v["reviews_reset"][0], "CORE-1-01");
+    // The passed review runs again on the next submission, so the reworked
+    // issue cannot be closed on the old review.
+    assert_eq!(
+        t.ok(None, &["show", "CORE-1-01"])["issue"]["state"],
+        "ready"
+    );
+    assert_eq!(
+        t.err(Some("r1"), &["claim", "CORE-1-01"]).1,
+        "REVIEW_NOT_STARTED"
+    );
+    t.ok(
+        Some("a1"),
+        &["state", "CORE-1-00", "in_review", "--gen", "2"],
+    );
+    assert_eq!(
+        t.err(None, &["done", "CORE-1-00", "--summary", "x"]).1,
+        "REVIEWS_OPEN"
+    );
+    t.ok(Some("r1"), &["claim", "CORE-1-01"]);
+    t.ok(
+        Some("r1"),
+        &["done", "CORE-1-01", "--summary", "LGTM again", "--gen", "2"],
+    );
+    t.ok(None, &["done", "CORE-1-00", "--summary", "narrowed"]);
+    // Done work: reopen without --claim leaves it ready for anyone.
+    let v = t.ok(
+        Some("a2"),
+        &["reopen", "CORE-1-00", "--reason", "edge case found"],
+    );
+    assert_eq!(v["from"], "done");
+    assert_eq!(v["issue"]["state"], "ready");
+    assert!(v["claim"].is_null());
+    assert_eq!(v["issue"]["done_at"], Value::Null);
+    let act = t.ok(None, &["activity", "--issue", "CORE-1-00"]);
+    assert!(act.to_string().contains("reopen"), "{act}");
+    // Only reviewed or done work is reopened.
+    assert_eq!(
+        t.err(None, &["reopen", "CORE-1-00", "--reason", "again"]).1,
+        "INVALID_STATE"
+    );
+    // --claim needs a session; --lease needs --claim.
+    t.ok(Some("a2"), &["claim", "CORE-1-00"]);
+    t.ok(
+        Some("a2"),
+        &[
+            "done",
+            "CORE-1-00",
+            "--summary",
+            "y",
+            "--gen",
+            "3",
+            "--force",
+        ],
+    );
+    assert_eq!(
+        t.err(None, &["reopen", "CORE-1-00", "--reason", "z", "--claim"])
+            .1,
+        "NO_SESSION"
+    );
+    assert_eq!(
+        t.err(
+            None,
+            &["reopen", "CORE-1-00", "--reason", "z", "--lease", "2h"]
+        )
+        .1,
+        "USAGE"
+    );
+}
+
+#[test]
+fn reopen_refuses_released_work_without_force() {
+    let t = T::new("reopenrel");
+    t.ok(None, &["add", "CORE", "work"]);
+    t.ok(Some("a1"), &["claim", "CORE-1-00"]);
+    t.ok(
+        Some("a1"),
+        &["done", "CORE-1-00", "--summary", "x", "--gen", "1"],
+    );
+    t.ok(None, &["ship", "CORE-1-00", "--force"]);
+    assert_eq!(
+        t.ok(None, &["show", "CORE-1-00"])["issue"]["state"],
+        "released"
+    );
+    assert_eq!(
+        t.err(Some("a1"), &["reopen", "CORE-1-00", "--reason", "bug"])
+            .1,
+        "INVALID_STATE"
+    );
+    let v = t.ok(
+        Some("a1"),
+        &["reopen", "CORE-1-00", "--reason", "bug", "--force"],
+    );
+    assert_eq!(v["issue"]["state"], "ready");
+}

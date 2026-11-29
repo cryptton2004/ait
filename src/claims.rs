@@ -449,10 +449,12 @@ fn do_claim(c: &Connection, env: &Env, id: &str, take: bool, lease: Option<i64>)
     let me = env.require_session()?;
     let state = issues::state_of(c, id)?;
     if ["done", "dropped", "released", "in_review"].contains(&state.as_str()) {
-        let hint = if state == "in_review" {
-            "; claim its review issues instead"
-        } else {
-            ""
+        let hint = match state.as_str() {
+            "in_review" => format!(
+                "; claim its review issues instead, or to change the work: ait reopen {id} --reason \"...\" --claim"
+            ),
+            "done" => format!("; to do more on it: ait reopen {id} --reason \"...\" --claim"),
+            _ => String::new(),
         };
         return Err(AitError::new(
             "INVALID_STATE",
@@ -894,6 +896,142 @@ pub fn cmd_done(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
         );
     }
     Ok(Output::new(json!({"issue": issue, "rollup": rolled}), text))
+}
+
+/// `ait reopen`: sends reviewed or finished work back to `ready` so more work
+/// can be done on the same issue, instead of setting its state by hand.
+/// Passed reviews are reset so the reworked issue is reviewed again.
+pub fn cmd_reopen(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
+    a.expect(&["reason", "claim", "lease", "force"], 1)?;
+    let input = a.req_pos(0, "issue id")?;
+    let reason = a
+        .opt("reason")
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .ok_or_else(|| AitError::usage("reopen needs --reason \"what is left to do\""))?
+        .to_string();
+    let claim = a.flag("claim");
+    let force = a.flag("force");
+    if claim {
+        env.require_session()?;
+    } else if a.opt("lease").is_some() {
+        return Err(AitError::usage("--lease only goes with --claim"));
+    }
+    let lease = lease_opt(a)?;
+    let v = db::write(c, |c| {
+        let id = issues::resolve(c, input)?;
+        let from = issues::state_of(c, &id)?;
+        match from.as_str() {
+            "in_review" | "done" => {}
+            "released" if force => {}
+            "released" => {
+                return Err(AitError::new(
+                    "INVALID_STATE",
+                    format!(
+                        "{id} is released (shipped); add a new issue with --discovered-from {id} instead, or reopen it as the owner with --force"
+                    ),
+                ));
+            }
+            other => {
+                let hint = if other == "dropped" {
+                    format!("; use `ait state {id} ready --reason ...` to bring it back")
+                } else {
+                    format!("; claim it with `ait claim {id}`")
+                };
+                return Err(AitError::new(
+                    "INVALID_STATE",
+                    format!("{id} is {other}, not reviewed or done{hint}"),
+                ));
+            }
+        }
+        let kind: String =
+            c.query_row("SELECT type FROM issues WHERE id = ?1", [&id], |r| r.get(0))?;
+        c.execute(
+            "UPDATE issues SET state = 'ready', reason = ?2, done_at = NULL, released_at = NULL,
+                 release_ref = NULL, version = version + 1, updated_at = ?3 WHERE id = ?1",
+            params![id, reason, env.now],
+        )?;
+        // Reviews that passed judged the old work; they run again on the next
+        // submission (they wait until the issue is back in review).
+        let mut st = c.prepare(
+            "SELECT id, state FROM issues WHERE parent = ?1 AND type = 'review'
+                 AND state IN ('done', 'released') ORDER BY ord, id",
+        )?;
+        let passed: Vec<(String, String)> = st
+            .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let reset: Vec<String> = passed.iter().map(|(r, _)| r.clone()).collect();
+        for (r, was) in &passed {
+            c.execute(
+                "UPDATE issues SET state = 'ready', reason = ?2, done_at = NULL,
+                     released_at = NULL, release_ref = NULL, version = version + 1,
+                     updated_at = ?3 WHERE id = ?1",
+                params![r, format!("{id} was reopened"), env.now],
+            )?;
+            db::event(
+                c,
+                env,
+                Some(r),
+                "state",
+                json!({"from": was, "to": "ready", "reason": format!("{id} was reopened"),
+                       "forced": false}),
+            )?;
+        }
+        db::event(
+            c,
+            env,
+            Some(&id),
+            "reopen",
+            json!({"from": from, "to": "ready", "reason": reason, "reviews_reset": reset,
+                   "forced": force}),
+        )?;
+        let rolled = crate::roadmap::auto_rollup(c, env, &id)?;
+        let claimed = if claim {
+            if kind == "review" {
+                // A reopened review waits for its parent to be in review.
+                if let Some(w) = review_wait(c, &id)? {
+                    return Err(AitError::new("REVIEW_NOT_STARTED", w));
+                }
+            }
+            do_claim(c, env, &id, false, lease)?
+        } else {
+            Value::Null
+        };
+        Ok(json!({
+            "issue": issues::get_full(c, &env.cfg, &id)?,
+            "from": from,
+            "reviews_reset": reset,
+            "rollup": rolled,
+            "claim": claimed.get("claim").cloned().unwrap_or(Value::Null),
+            "latest_handoff": claimed.get("latest_handoff").cloned().unwrap_or(Value::Null),
+            "branch": format!("task/{id}"),
+        }))
+    })?;
+    let mut text = format!(
+        "reopened {}  {} (was {})",
+        s(&v["issue"], "id"),
+        line(s(&v["issue"], "title"), 80),
+        s(&v, "from")
+    );
+    if let Some(r) = v["reviews_reset"].as_array().filter(|r| !r.is_empty()) {
+        let ids: Vec<&str> = r.iter().filter_map(Value::as_str).collect();
+        let _ = write!(text, "\nreviews to run again: {}", ids.join(", "));
+    }
+    for r in v["rollup"].as_array().into_iter().flatten() {
+        let _ = write!(
+            text,
+            "\n{} moved to {} (child reopened)",
+            s(r, "id"),
+            s(r, "to")
+        );
+    }
+    if let Some(g) = v["claim"]["generation"].as_i64() {
+        let _ = write!(
+            text,
+            "\nclaimed, generation {g} (pass --gen {g} to note/handoff/release/done)"
+        );
+    }
+    Ok(Output::new(v, text))
 }
 
 pub fn cmd_heartbeat(c: &Connection, env: &Env, a: &Args) -> Result<Output> {

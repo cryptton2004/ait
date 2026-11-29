@@ -183,6 +183,7 @@ pub fn dispatch(cmd: &str, c: &rusqlite::Connection, env: &db::Env, a: &Args) ->
         "claim" => claims::cmd_claim(c, env, a),
         "release" => claims::cmd_release(c, env, a),
         "done" => claims::cmd_done(c, env, a),
+        "reopen" => claims::cmd_reopen(c, env, a),
         "heartbeat" => claims::cmd_heartbeat(c, env, a),
         "verify" => claims::cmd_verify(c, env, a),
         "note" => notes::cmd_note(c, env, a),

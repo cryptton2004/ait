@@ -165,6 +165,10 @@ Work comes from `ait`, at `tools/ait/ait.exe`. Do not pick work any other way.
      message must be `Issue-ID: <ID>`.
    - `ait done <ID> --summary "what was delivered" --gen GEN --ran "<model>, effort <level>"`.
    - Or give the issue back: `ait release <ID> --gen GEN`.
+   - More to do on an issue that is already in review or done (claim refuses
+     it)? Do not open a new issue and do not set its state by hand:
+     `ait reopen <ID> --reason "what is left" --claim`. Take the new GEN from
+     `claim.generation`; its passed reviews run again when you resubmit.
 7. `STALE_GENERATION` or `NOT_CLAIMANT` means your lease expired and someone
    else owns the issue now. Stop working on it, and do not use `--force`.
    `--force` is for the owner only.
@@ -327,7 +331,8 @@ Good to know:
 
 **Agents:** `next [--claim] [--agent tier] [--frame]`, `claim`, `show`,
 `note`, `handoff`, `heartbeat`, `verify`, `criteria --check`,
-`state <ID> in_review`, `add --discovered-from`, `done`, `release`, `guide`.
+`state <ID> in_review`, `add --discovered-from`, `done`, `reopen`, `release`,
+`guide`.
 
 **Owner and coordinator:** `add`, `edit`, `state`, `move` (rank), `link`,
 `delete`, `list` (filters and `--tree`), `roadmap`, `board`, `activity`,
