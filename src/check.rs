@@ -373,7 +373,7 @@ pub fn run_checks(c: &Connection, env: &Env, opt: &Checks) -> Result<(Vec<Value>
                 p.push(problem(
                     "CLAIM_ON_CLOSED",
                     Some(&id),
-                    format!("{id} is {st} but still claimed"),
+                    format!("{id} is {st} but still claimed (free it: ait release --closed)"),
                 ))
             }
             _ => {}
