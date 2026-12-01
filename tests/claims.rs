@@ -376,3 +376,118 @@ fn a_claim_can_carry_its_own_lease() {
         assert_eq!(code, 2, "{bad}");
     }
 }
+
+#[test]
+fn dropping_frees_the_claim() {
+    let t = T::new("dropfree");
+    setup(&t);
+    t.ok_at(Some("a1"), T0, &["claim", "CORE-1-00"]);
+    // Only the claimant (or --force) may drop a claimed issue.
+    assert_eq!(
+        t.err_at(
+            Some("a2"),
+            T0,
+            &["state", "CORE-1-00", "dropped", "--reason", "not needed"]
+        )
+        .1,
+        "NOT_CLAIMANT"
+    );
+    let v = t.ok_at(
+        Some("a1"),
+        T0,
+        &["state", "CORE-1-00", "dropped", "--reason", "not needed"],
+    );
+    assert_eq!(v["released"]["session"], "a1");
+    assert_eq!(v["released"]["generation"], 1);
+    let v = t.ok_at(None, T0, &["show", "CORE-1-00"]);
+    assert!(
+        v["claim"]["session"].is_null(),
+        "claim still held: {}",
+        v["claim"]
+    );
+    // ait's own check is clean: no CLAIM_ON_CLOSED.
+    let v = t.ok_at(None, T0, &["check"]);
+    assert!(
+        !v.to_string().contains("CLAIM_ON_CLOSED"),
+        "check still reports the claim: {v}"
+    );
+    // Someone else's claim needs --force, and is freed too.
+    t.ok_at(Some("a1"), T0, &["claim", "CORE-1-01"]);
+    let v = t.ok_at(
+        Some("a2"),
+        T0,
+        &[
+            "state",
+            "CORE-1-01",
+            "dropped",
+            "--reason",
+            "cut",
+            "--force",
+        ],
+    );
+    assert_eq!(v["released"]["session"], "a1");
+    // Blocked keeps the claim: the holder comes back.
+    t.ok_at(None, T0, &["add", "CORE", "third"]);
+    t.ok_at(Some("a1"), T0, &["claim", "CORE-1-02"]);
+    let v = t.ok_at(
+        Some("a1"),
+        T0,
+        &["state", "CORE-1-02", "blocked", "--reason", "waiting"],
+    );
+    assert!(v["released"].is_null());
+    // Dropping an unclaimed issue reports nothing released.
+    t.ok_at(None, T0, &["add", "CORE", "fourth"]);
+    let v = t.ok_at(
+        None,
+        T0,
+        &["state", "CORE-1-03", "dropped", "--reason", "cut"],
+    );
+    assert!(v["released"].is_null());
+}
+
+#[test]
+fn release_closed_frees_claims_left_on_closed_issues() {
+    let t = T::new("relclosed");
+    setup(&t);
+    t.ok_at(None, T0, &["add", "CORE", "third"]);
+    t.ok_at(Some("a1"), T0, &["claim", "CORE-1-00"]);
+    t.ok_at(Some("a2"), T0, &["claim", "CORE-1-01"]);
+    t.ok_at(Some("a3"), T0, &["claim", "CORE-1-02"]);
+    t.ok_at(
+        Some("a1"),
+        T0,
+        &["state", "CORE-1-00", "dropped", "--reason", "cut"],
+    );
+    // Put back the claim an older ait left behind on the dropped issue.
+    {
+        let c = rusqlite::Connection::open(t.db()).unwrap();
+        c.execute(
+            "UPDATE claims SET session = 'a1', lease_until = 0 WHERE issue = 'CORE-1-00'",
+            [],
+        )
+        .unwrap();
+    }
+    let o = t.run_at(None, T0, &["check"]);
+    assert_eq!(o.code, 7, "{}", o.stdout);
+    assert!(o.stdout.contains("CLAIM_ON_CLOSED"), "{}", o.stdout);
+    // No session needed, and only closed issues are touched.
+    let v = t.ok_at(None, T0, &["release", "--closed"]);
+    let freed = v["released"].as_array().unwrap();
+    assert_eq!(freed.len(), 1, "{v}");
+    assert_eq!(freed[0]["id"], "CORE-1-00");
+    assert_eq!(freed[0]["session"], "a1");
+    assert_eq!(freed[0]["state"], "dropped");
+    let v = t.ok_at(None, T0, &["check"]);
+    assert!(!v.to_string().contains("CLAIM_ON_CLOSED"), "{v}");
+    // The open issues keep their claims.
+    let v = t.ok_at(None, T0, &["show", "CORE-1-01"]);
+    assert_eq!(v["claim"]["session"], "a2");
+    // Running it again finds nothing.
+    let v = t.ok_at(None, T0, &["release", "--closed"]);
+    assert_eq!(v["released"].as_array().unwrap().len(), 0);
+    // --closed takes no id.
+    assert_eq!(
+        t.err_at(None, T0, &["release", "CORE-1-01", "--closed"]).1,
+        "USAGE"
+    );
+}

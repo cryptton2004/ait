@@ -1169,8 +1169,12 @@ pub fn cmd_state(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
                 format!("{id} is {from}; reopening it needs --force"),
             ));
         }
+        let mut released = None;
         if state == "in_review" {
-            claims::submit_for_review(c, env, &id, force)?;
+            released = claims::submit_for_review(c, env, &id, force)?;
+        } else if state == "dropped" {
+            // Dropped work is over: give the claim back, as done and submit do.
+            released = claims::free_claim(c, env, &id, force, "dropped")?;
         }
         c.execute(
             "UPDATE issues SET state = ?2, reason = ?3, done_at = NULL, released_at = NULL,
@@ -1185,10 +1189,13 @@ pub fn cmd_state(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
             json!({"from": from, "to": state, "reason": reason, "forced": force}),
         )?;
         let rolled = roadmap::auto_rollup(c, env, &id)?;
-        Ok((get_full(c, &env.cfg, &id)?, rolled))
+        Ok((get_full(c, &env.cfg, &id)?, rolled, released))
     })?;
-    let (issue, rolled) = issue;
+    let (issue, rolled, released) = issue;
     let mut text = format!("{} is now {}", s(&issue, "id"), state);
+    if let Some(r) = &released {
+        let _ = write!(text, "; claim of {} released", s(r, "session"));
+    }
     for r in &rolled {
         let _ = write!(
             text,
@@ -1198,7 +1205,7 @@ pub fn cmd_state(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
         );
     }
     Ok(Output::new(
-        json!({ "issue": issue, "rollup": rolled }),
+        json!({ "issue": issue, "rollup": rolled, "released": released }),
         text,
     ))
 }
