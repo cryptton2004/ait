@@ -14,6 +14,7 @@ const BOOL_FLAGS: &[&str] = &[
     "force",
     "ready",
     "claimed",
+    "closed",
     "stale",
     "all",
     "top",

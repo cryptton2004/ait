@@ -254,7 +254,12 @@ pub fn open_reviews(c: &Connection, id: &str) -> Result<(i64, Vec<String>)> {
 }
 
 /// Moving `id` to in_review hands the work over: the claim is released.
-pub fn submit_for_review(c: &Connection, env: &Env, id: &str, force: bool) -> Result<()> {
+pub fn submit_for_review(
+    c: &Connection,
+    env: &Env,
+    id: &str,
+    force: bool,
+) -> Result<Option<Value>> {
     if !force {
         crate::criteria::require_all_checked(c, id, "review")?;
     }
@@ -268,23 +273,38 @@ pub fn submit_for_review(c: &Connection, env: &Env, id: &str, force: bool) -> Re
             format!("{id} is a review; finish it with `ait done`"),
         ));
     }
-    if let Some(r) = claim_row(c, id)?
-        && r.session.is_some()
-    {
-        c.execute(
-            "UPDATE claims SET session = NULL, lease_until = NULL WHERE issue = ?1",
-            [id],
-        )?;
-        db::event(
-            c,
-            env,
-            Some(id),
-            "release",
-            json!({"previous": r.session, "generation": r.generation, "forced": force,
-                   "why": "submitted for review"}),
-        )?;
-    }
-    Ok(())
+    free_claim(c, env, id, force, "submitted for review")
+}
+
+/// Frees `id`'s claim, if it has a holder, and records a `release` event
+/// saying `why`. Returns `{"session", "generation"}` of the freed claim, so
+/// callers can tell theirs what happened. The caller has already checked
+/// that it may (claimant, or `--force`).
+pub fn free_claim(
+    c: &Connection,
+    env: &Env,
+    id: &str,
+    forced: bool,
+    why: &str,
+) -> Result<Option<Value>> {
+    let Some(r) = claim_row(c, id)? else {
+        return Ok(None);
+    };
+    let Some(prev) = r.session else {
+        return Ok(None);
+    };
+    c.execute(
+        "UPDATE claims SET session = NULL, lease_until = NULL WHERE issue = ?1",
+        [id],
+    )?;
+    db::event(
+        c,
+        env,
+        Some(id),
+        "release",
+        json!({"previous": prev, "generation": r.generation, "forced": forced, "why": why}),
+    )?;
+    Ok(Some(json!({"session": prev, "generation": r.generation})))
 }
 
 /// Live claims, optionally only on issues of one agent tier.
@@ -448,7 +468,7 @@ fn lease_opt(a: &Args) -> Result<Option<i64>> {
 fn do_claim(c: &Connection, env: &Env, id: &str, take: bool, lease: Option<i64>) -> Result<Value> {
     let me = env.require_session()?;
     let state = issues::state_of(c, id)?;
-    if ["done", "dropped", "released", "in_review"].contains(&state.as_str()) {
+    if CLOSED.contains(&state.as_str()) {
         let hint = match state.as_str() {
             "in_review" => format!(
                 "; claim its review issues instead, or to change the work: ait reopen {id} --reason \"...\" --claim"
@@ -748,6 +768,9 @@ fn require_claimant(env: &Env, row: Option<&ClaimRow>, id: &str, force: bool) ->
 }
 
 pub fn cmd_release(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
+    if a.flag("closed") {
+        return release_closed(c, env, a);
+    }
     a.expect(&["force", "gen"], 1)?;
     let input = a.req_pos(0, "issue id")?;
     let want = a.opt_i64("gen")?;
@@ -778,6 +801,53 @@ pub fn cmd_release(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
         json!({"released": id}),
         format!("released {id}"),
     ))
+}
+
+/// States in which nobody should hold the issue any more: `ait check`
+/// reports a claim on them as `CLAIM_ON_CLOSED`.
+pub const CLOSED: &[&str] = &["done", "dropped", "released", "in_review"];
+
+/// `ait release --closed`: frees every claim still held on a closed issue
+/// (left there by an older ait, or by hand). Such a claim protects nothing,
+/// so no session or `--force` is needed.
+fn release_closed(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
+    a.expect(&["closed"], 0)?;
+    let freed = db::write(c, |c| {
+        let mut st = c.prepare(
+            "SELECT cl.issue, i.state FROM claims cl JOIN issues i ON i.id = cl.issue
+             WHERE cl.session IS NOT NULL ORDER BY cl.issue",
+        )?;
+        let rows: Vec<(String, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut freed = Vec::new();
+        for (id, state) in rows {
+            if !CLOSED.contains(&state.as_str()) {
+                continue;
+            }
+            if let Some(mut r) = free_claim(c, env, &id, false, &format!("issue is {state}"))? {
+                r["id"] = json!(id);
+                r["state"] = json!(state);
+                freed.push(r);
+            }
+        }
+        Ok(freed)
+    })?;
+    let mut text = if freed.is_empty() {
+        "no claims on closed issues".to_string()
+    } else {
+        format!("released {} claim(s) on closed issues", freed.len())
+    };
+    for r in &freed {
+        let _ = write!(
+            text,
+            "\n  {} ({}): was held by {}",
+            s(r, "id"),
+            s(r, "state"),
+            s(r, "session")
+        );
+    }
+    Ok(Output::new(json!({"released": freed}), text))
 }
 
 /// States `done` refuses without `--force`: nobody built anything yet, or the

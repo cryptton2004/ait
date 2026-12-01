@@ -123,7 +123,7 @@ explains the workflow; `ait help` lists every option.
 |---|---|
 | `init` | `{"db", "schema"}` |
 | `add`, `edit` | `{"issue"}` |
-| `state` | `{"issue", "rollup": [ ... ]}` — `rollup` lists containers that moved automatically |
+| `state` | `{"issue", "rollup": [ ... ], "released"}` — `rollup` lists containers that moved automatically; `released` is `{"session", "generation"}` when the move (`dropped`, `in_review`) freed a claim, else `null` |
 | `move` | `{"issue"}` |
 | `delete` | `{"deleted", "title"}` |
 | `link`, `unlink` | `{"changed", "kind", "src", "dst"}` |
@@ -134,7 +134,7 @@ explains the workflow; `ait help` lists every option.
 | `next --explain ID` | `{"id", "ready", "blockers": [...], "frame_approval"}` |
 | `heartbeat` | `{"session", "claims": [claim]}` |
 | `verify` | `{"ok", "claim"}` |
-| `release` | `{"released": id}` |
+| `release` | `{"released": id}`; with `--closed`: `{"released": [{"id", "state", "session", "generation"}]}` |
 | `done` | `{"issue", "rollup"}` |
 | `reopen` | `{"issue", "from", "reviews_reset": [id], "rollup", "claim", "latest_handoff", "branch"}` (`claim` and `latest_handoff` are null without `--claim`) |
 | `ship` | `{"released": [id], "ref", "warnings": [string]}` |

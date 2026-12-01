@@ -40,6 +40,7 @@ Claims (need AIT_SESSION or --as)
   heartbeat [<ID>] [--gen N]            renew live leases (any ait call also does)
   verify <ID> --gen N                   check you still hold that generation
   release <ID> [--gen N] [--force]      give the issue back
+  release --closed           free every claim left on a done/dropped/released/in_review issue
   done <ID> --summary \"...\" --gen N [--ran \"model, effort\"] [--force]
   reopen <ID> --reason \"what is left\" [--claim [--lease 2d]] [--force]
                                         send reviewed or done work back to ready;
