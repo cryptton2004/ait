@@ -28,6 +28,19 @@ const BOOL_FLAGS: &[&str] = &[
     "help",
 ];
 
+/// Flags only for one command, where another command takes the same name
+/// with a value (`criteria --check N`, but `update --check`).
+const COMMAND_FLAGS: &[(&str, &[&str])] = &[("update", &["check", "rollback"])];
+
+fn is_flag(cmd: Option<&String>, name: &str) -> bool {
+    BOOL_FLAGS.contains(&name)
+        || cmd.is_some_and(|c| {
+            COMMAND_FLAGS
+                .iter()
+                .any(|(k, f)| *k == c.as_str() && f.contains(&name))
+        })
+}
+
 /// Options accepted by every command.
 const GLOBAL: &[&str] = &["json", "help", "db", "config", "as", "remote"];
 
@@ -111,7 +124,7 @@ impl Args {
                     opts.push((n.to_string(), Some(v.to_string())));
                     continue;
                 }
-                if BOOL_FLAGS.contains(&name) {
+                if is_flag(pos.first(), name) {
                     opts.push((name.to_string(), None));
                     continue;
                 }

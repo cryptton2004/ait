@@ -131,6 +131,9 @@ pub struct Config {
     pub remote_timeout_ms: u64,
     /// Time to wait for the answer once the command was sent.
     pub remote_reply_timeout_ms: u64,
+    /// Where `ait update` reads the newest release; `None` = ait's GitHub
+    /// releases, `"off"` = never look online.
+    pub update_url: Option<String>,
     /// The config file that was loaded, if any.
     pub source: Option<PathBuf>,
 }
@@ -163,6 +166,7 @@ impl Default for Config {
             remote_fingerprint: None,
             remote_timeout_ms: 3000,
             remote_reply_timeout_ms: 60_000,
+            update_url: None,
             source: None,
         }
     }
@@ -398,6 +402,17 @@ pub fn parse(text: &str, dir: &Path) -> Result<Config> {
                     .ok()
                     .filter(|m: &u64| (1..=3_600_000).contains(m))
                     .ok_or_else(|| bad("remote_reply_timeout_ms must be 1..3600000"))?
+            }
+            "update_url" => {
+                let ok = v.is_empty()
+                    || v == "off"
+                    || v.starts_with("https://")
+                    || v.starts_with("http://")
+                    || v.starts_with("file://");
+                if !ok {
+                    return Err(bad("update_url must be an https:// URL, or off"));
+                }
+                cfg.update_url = (!v.is_empty()).then(|| v.to_string());
             }
             _ => return Err(bad(&format!("unknown key '{k}'"))),
         }

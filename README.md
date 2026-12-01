@@ -143,11 +143,16 @@ Everything is one SQLite database in WAL mode; every write is a short
 
 ## Updating
 
-1. `tools\ait\ait.exe backup`
-2. Replace `tools\ait\ait.exe` with the one from the newest release.
-3. The first command upgrades the database automatically. An older `ait`
-   refuses a newer database, so keep the backup if you might go back.
-4. Re-paste the agent block from INSTALL.md into `AGENTS.md` (new features
+1. Run `tools\ait\ait.exe update` (or use the version panel: click the
+   version in the dashboard header). It downloads the newest release, checks
+   it against its `.sha256`, tests the new exe, backs up the database if the
+   schema changes, keeps the old exe as `ait.previous.exe`, and restarts a
+   running `ait serve`. `ait update --from <zip or exe>` installs a file
+   instead; `ait update --rollback` goes back.
+2. The first command upgrades the database automatically. An older `ait`
+   refuses a newer database, so a rollback after a schema change is refused
+   (restore the backup instead).
+3. Re-paste the agent block from INSTALL.md into `AGENTS.md` (new features
    add instructions), or run `ait guide` to see the current workflow.
 
 Release notes are on the [Releases page](../../releases); the API changelog is

@@ -50,6 +50,84 @@ const FORBIDDEN_OPTS: &[&str] = &[
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
 
+/// An `ait.exe` or release zip uploaded for `ait update` from the dashboard.
+const MAX_UPLOAD: usize = 64 * 1024 * 1024;
+
+/// Set while the exe is being replaced or the server is restarting: the
+/// dashboard's writes are refused meanwhile.
+static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set in the environment of a restarted `ait serve`, to the dashboard port
+/// the old server had (so `--port 0` keeps its port): its ports may still be
+/// held by the exiting server for a moment, so binding is retried.
+const RESTART_ENV: &str = "AIT_SERVE_RESTART";
+
+/// Binds `addr`; after a restart, retries for up to 15 seconds.
+pub(crate) fn bind_retry(addr: (std::net::IpAddr, u16)) -> std::io::Result<TcpListener> {
+    let retry = std::env::var_os(RESTART_ENV).is_some();
+    let start = std::time::Instant::now();
+    loop {
+        match TcpListener::bind(addr) {
+            Ok(l) => return Ok(l),
+            Err(e) if retry && start.elapsed() < Duration::from_secs(15) => {
+                let _ = e;
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Size and modification time of a file, to notice it was replaced.
+fn file_stamp(p: &std::path::Path) -> Option<(u64, std::time::SystemTime)> {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Watches the exe this server was started from. When `ait update` (from
+/// the dashboard or the command line) replaces it, the server stops taking
+/// writes, starts the new exe with the same arguments, and exits.
+fn watch_exe(exe: std::path::PathBuf, port: u16) {
+    let Some(start) = file_stamp(&exe) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let now = file_stamp(&exe);
+            if now.is_none() || now == Some(start) {
+                continue;
+            }
+            UPDATING.store(true, std::sync::atomic::Ordering::SeqCst);
+            // Let answers in flight (the update's own) reach the browser.
+            std::thread::sleep(Duration::from_millis(500));
+            if crate::update::probe(&exe).is_err() {
+                // Not a working ait (yet): keep serving with this one.
+                UPDATING.store(false, std::sync::atomic::Ordering::SeqCst);
+                continue;
+            }
+            let spawned = std::process::Command::new(&exe)
+                .args(std::env::args_os().skip(1))
+                .env(RESTART_ENV, port.to_string())
+                .spawn();
+            match spawned {
+                Ok(_) => {
+                    let mut out = std::io::stdout().lock();
+                    let _ = writeln!(out, "ait was updated: restarting ait serve");
+                    let _ = out.flush();
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    let mut err = std::io::stderr().lock();
+                    let _ = writeln!(err, "ait was updated, but the restart failed: {e}");
+                    UPDATING.store(false, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+            }
+        }
+    });
+}
+
 /// Version of the HTTP and `--json` contract described in docs/API.md.
 pub const API_VERSION: i64 = 1;
 
@@ -89,13 +167,19 @@ pub fn cmd_serve(_c: &Connection, env: &Env, a: &Args) -> Result<Output> {
         Some(p) => u16::try_from(p).map_err(|_| AitError::usage("--port must be 0..65535"))?,
         None => env.cfg.port,
     };
+    // Restarted after an update: keep the port the page is using.
+    let port = std::env::var(RESTART_ENV)
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+        .filter(|p| *p != 0)
+        .unwrap_or(port);
     // The LAN listener is prepared first: without a certificate nothing starts.
     let lan = if a.flag("lan") || env.cfg.lan {
         Some(crate::lan::prepare(env, a, port)?)
     } else {
         None
     };
-    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
+    let listener = bind_retry((std::net::Ipv4Addr::LOCALHOST.into(), port)).map_err(|e| {
         AitError::new(
             "IO_ERROR",
             format!("cannot listen on 127.0.0.1:{port}: {e}"),
@@ -129,6 +213,9 @@ pub fn cmd_serve(_c: &Connection, env: &Env, a: &Args) -> Result<Output> {
             let _ = writeln!(out, "ait LAN: certificate fingerprint {}", l.fingerprint);
         }
         let _ = out.flush();
+    }
+    if let Ok(exe) = crate::update::current_exe() {
+        watch_exe(exe, actual);
     }
     if let Some(l) = lan {
         let base = Env {
@@ -574,6 +661,14 @@ pub(crate) fn read_request(
     s: &mut impl Read,
     max_body: usize,
 ) -> std::io::Result<std::result::Result<Request, String>> {
+    read_request_for(s, |_| max_body)
+}
+
+/// Like `read_request`, with the body limit chosen by the request target.
+fn read_request_for(
+    s: &mut impl Read,
+    max_body: impl Fn(&str) -> usize,
+) -> std::io::Result<std::result::Result<Request, String>> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 8192];
     let head_end = loop {
@@ -608,7 +703,7 @@ pub(crate) fn read_request(
         .transpose()
         .map_err(|_| std::io::Error::other("bad Content-Length"))?
         .unwrap_or(0);
-    if len > max_body {
+    if len > max_body(&target) {
         return Ok(Err("request body too large".to_string()));
     }
     let mut body: Vec<u8> = buf[head_end + 4..].to_vec();
@@ -642,7 +737,13 @@ fn handle(mut s: TcpStream, base: &Env, srv: &Server) -> std::io::Result<()> {
     CORS.with(|c| *c.borrow_mut() = frame);
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
     s.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let req = match read_request(&mut s, MAX_BODY) {
+    let req = match read_request_for(&mut s, |t| {
+        if t == "/api/update/upload" {
+            MAX_UPLOAD
+        } else {
+            MAX_BODY
+        }
+    }) {
         Ok(Ok(r)) => r,
         Ok(Err(m)) => return deny(&mut s, "400 Bad Request", "BAD_REQUEST", &m),
         Err(e) => return deny(&mut s, "400 Bad Request", "BAD_REQUEST", &e.to_string()),
@@ -695,12 +796,15 @@ fn handle(mut s: TcpStream, base: &Env, srv: &Server) -> std::io::Result<()> {
     if req.method == "POST" && path == "/api/run" {
         return run_write(&mut s, base, srv, &req);
     }
+    if req.method == "POST" && (path == "/api/update" || path == "/api/update/upload") {
+        return update_write(&mut s, base, srv, &req, path);
+    }
     if req.method != "GET" {
         return deny(
             &mut s,
             "405 Method Not Allowed",
             "METHOD",
-            "only GET, and POST /api/run",
+            "only GET, and POST /api/run or /api/update",
         );
     }
     let env = Env {
@@ -737,6 +841,7 @@ fn handle(mut s: TcpStream, base: &Env, srv: &Server) -> std::io::Result<()> {
     }
     let result: Result<Value> = match path {
         "/api/head" => board::head(c).map(|h| json!({"head": h})),
+        "/api/update/status" => Ok(update_status(&env)),
         "/api/version" => Ok(json!({
             "api": API_VERSION,
             "ait": env!("CARGO_PKG_VERSION"),
@@ -744,6 +849,9 @@ fn handle(mut s: TcpStream, base: &Env, srv: &Server) -> std::io::Result<()> {
             "writable": srv.writable,
             "lan": srv.lan,
             "features": crate::FEATURES,
+            "exe": crate::update::current_exe().ok().map(|p| crate::update::display(&p)),
+            "updating": UPDATING.load(std::sync::atomic::Ordering::SeqCst),
+            "pid": std::process::id(),
         })),
         "/api/board" => db::read(c, |c| board::board_json(c, &env, 50)),
         "/api/issues" => db::read(c, |c| issues_view(c, &env)),
@@ -835,15 +943,19 @@ fn status_for(exit: i32) -> &'static str {
     }
 }
 
-/// `POST /api/run` with `{"args": ["edit", "CORE-1-00", "--priority", "P1"]}`.
-fn run_write(s: &mut TcpStream, base: &Env, srv: &Server, req: &Request) -> std::io::Result<()> {
+/// Why a dashboard write must be refused, if it must: read-only mode, a
+/// foreign origin or site, or a missing token. `(status, code, message)`.
+fn write_refusal(
+    base: &Env,
+    srv: &Server,
+    req: &Request,
+) -> Option<(&'static str, &'static str, &'static str)> {
     if !srv.writable {
-        return deny(
-            s,
+        return Some((
             "403 Forbidden",
             "READ_ONLY",
             "the dashboard was started with --read-only",
-        );
+        ));
     }
     let port = srv.port;
     let mut origins = vec![
@@ -855,12 +967,7 @@ fn run_write(s: &mut TcpStream, base: &Env, srv: &Server, req: &Request) -> std:
     if let Some(o) = &origin
         && !origins.iter().any(|a| a == o)
     {
-        return deny(
-            s,
-            "403 Forbidden",
-            "FORBIDDEN",
-            "cross-site request refused",
-        );
+        return Some(("403 Forbidden", "FORBIDDEN", "cross-site request refused"));
     }
     // The factory UI runs on another local port, so its browser reports
     // same-site; that is fine for an origin the owner listed.
@@ -871,20 +978,29 @@ fn run_write(s: &mut TcpStream, base: &Env, srv: &Server, req: &Request) -> std:
         && site != "same-origin"
         && !from_allowed
     {
-        return deny(
-            s,
-            "403 Forbidden",
-            "FORBIDDEN",
-            "cross-site request refused",
-        );
+        return Some(("403 Forbidden", "FORBIDDEN", "cross-site request refused"));
     }
     if req.header("x-ait-token") != Some(srv.token.as_str()) {
-        return deny(
-            s,
+        return Some((
             "403 Forbidden",
             "FORBIDDEN",
             "missing or wrong dashboard token",
-        );
+        ));
+    }
+    if UPDATING.load(std::sync::atomic::Ordering::SeqCst) {
+        return Some((
+            "503 Service Unavailable",
+            "UPDATING",
+            "ait is being updated; try again when the page has reloaded",
+        ));
+    }
+    None
+}
+
+/// `POST /api/run` with `{"args": ["edit", "CORE-1-00", "--priority", "P1"]}`.
+fn run_write(s: &mut TcpStream, base: &Env, srv: &Server, req: &Request) -> std::io::Result<()> {
+    if let Some((status, code, msg)) = write_refusal(base, srv, req) {
+        return deny(s, status, code, msg);
     }
     let ctype = req.header("content-type").unwrap_or("");
     if !ctype.to_ascii_lowercase().starts_with("application/json") {
@@ -923,6 +1039,133 @@ fn run_write(s: &mut TcpStream, base: &Env, srv: &Server, req: &Request) -> std:
             json_resp(s, status_for(e.exit_code()), &v)
         }
     }
+}
+
+/// `GET /api/update/status`: the running exe, the previous one kept for a
+/// rollback, and whether ait may look for releases online.
+fn update_status(env: &Env) -> Value {
+    let exe = crate::update::current_exe().ok();
+    json!({
+        "ait": env!("CARGO_PKG_VERSION"),
+        "api": API_VERSION,
+        "schema": db::schema_version(),
+        "exe": exe.as_ref().map(|p| crate::update::display(p)),
+        "previous": exe.as_ref().map(|p| crate::update::previous_info(p)).unwrap_or(Value::Null),
+        "online": env.cfg.update_url.as_deref() != Some("off"),
+        "updating": UPDATING.load(std::sync::atomic::Ordering::SeqCst),
+    })
+}
+
+/// `POST /api/update` with `{"action": "check" | "install" | "rollback"}`,
+/// or `POST /api/update/upload` with an `ait.exe` or release zip as the body.
+/// Same guards as `/api/run`. After an install or rollback the server
+/// notices its exe changed and restarts itself.
+fn update_write(
+    s: &mut TcpStream,
+    base: &Env,
+    srv: &Server,
+    req: &Request,
+    path: &str,
+) -> std::io::Result<()> {
+    if let Some((status, code, msg)) = write_refusal(base, srv, req) {
+        return deny(s, status, code, msg);
+    }
+    let upload = path == "/api/update/upload";
+    let ctype = req
+        .header("content-type")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let want = if upload {
+        "application/octet-stream"
+    } else {
+        "application/json"
+    };
+    if !ctype.starts_with(want) {
+        return deny(
+            s,
+            "415 Unsupported Media Type",
+            "BAD_REQUEST",
+            if upload {
+                "send the file as application/octet-stream"
+            } else {
+                "send application/json"
+            },
+        );
+    }
+    let action = if upload {
+        if req.body.is_empty() {
+            return deny(s, "400 Bad Request", "BAD_REQUEST", "the file is empty");
+        }
+        "upload".to_string()
+    } else {
+        match serde_json::from_slice::<Value>(&req.body)
+            .ok()
+            .and_then(|v| v.get("action").and_then(Value::as_str).map(str::to_string))
+        {
+            Some(a) if ["check", "install", "rollback"].contains(&a.as_str()) => a,
+            _ => {
+                return deny(
+                    s,
+                    "400 Bad Request",
+                    "BAD_REQUEST",
+                    "body must be {\"action\": \"check\" | \"install\" | \"rollback\"}",
+                );
+            }
+        }
+    };
+    let result = run_update(base, &action, &req.body);
+    match result {
+        Ok(v) => json_resp(s, "200 OK", &json!({"ok": true, "result": v})),
+        Err(e) => {
+            let mut v = e.to_json();
+            if let Some(o) = v.as_object_mut() {
+                o.insert("exit".to_string(), json!(e.exit_code()));
+            }
+            json_resp(s, status_for(e.exit_code()), &v)
+        }
+    }
+}
+
+fn run_update(base: &Env, action: &str, body: &[u8]) -> Result<Value> {
+    use crate::update;
+    use std::sync::atomic::Ordering;
+    let exe = update::current_exe()?;
+    let env = Env {
+        now: crate::time::now_ms()?,
+        session: Some(DASHBOARD_SESSION.to_string()),
+        cfg: base.cfg.clone(),
+        db_path: base.db_path.clone(),
+        machine: None,
+    };
+    if action == "check" {
+        return update::check(&env, &exe);
+    }
+    // Only one change at a time, and no dashboard writes meanwhile.
+    if UPDATING.swap(true, Ordering::SeqCst) {
+        return Err(AitError::new("BUSY", "an update is already running").retryable());
+    }
+    let r = (|| {
+        let conn = db::open(&env.db_path)?;
+        match action {
+            "rollback" => update::rollback(Some(&conn), &exe),
+            "upload" => {
+                let file = exe.with_file_name("ait-upload.tmp");
+                std::fs::write(&file, body)?;
+                let r = update::update_from(Some(&conn), &env, &exe, &file);
+                let _ = std::fs::remove_file(&file);
+                r
+            }
+            _ => update::update_online(Some(&conn), &env, &exe),
+        }
+    })();
+    // On success the exe watcher restarts the server (and keeps writes off).
+    let changed = r
+        .as_ref()
+        .is_ok_and(|v| v["updated"] == true || v["rolled_back"] == true);
+    if !changed {
+        UPDATING.store(false, Ordering::SeqCst);
+    }
+    r
 }
 
 fn run_args(base: &Env, args: Vec<String>) -> Result<Output> {

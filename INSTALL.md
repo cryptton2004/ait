@@ -244,8 +244,14 @@ JSON shapes that UI may rely on are in docs/API.md.
 
 ## 11. Upgrading `ait`
 
-1. Run `tools\ait\ait.exe backup`.
-2. Replace `tools/ait/ait.exe` with the new build.
+1. Run `tools\ait\ait.exe update` (or click the version in the dashboard
+   header and use "Update to vX"). It updates the copy you run, so run it
+   in each project's `tools\ait\`. `--check` only looks, `--from <zip or
+   exe>` installs a file (for a local build), `--rollback` goes back to the
+   kept `ait.previous.exe`. It uses Windows' own `curl` and `tar`.
+   Doing it by hand still works: `ait backup`, then replace `ait.exe`.
+2. The new exe is tested before it replaces the old one, the database is
+   backed up if the schema changes, and a running `ait serve` restarts.
 3. The first call upgrades the database through numbered migrations.
    Re-copy the block in step 6 into AGENTS.md too: it changes when
    features are added (`ait guide` always matches the installed build). An older

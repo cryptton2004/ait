@@ -113,7 +113,8 @@ Every command accepts `--json` (machine output), `--as <session>`,
 | `backup` | Backup now. A daily backup also happens automatically |
 | `export [--out f]` / `import <f>` | Readable JSONL dump and restore (into an empty database). Import validates everything first and writes nothing if anything is wrong; `IMPORT_INVALID` lists every problem in `error.details.problems` |
 | `import --issues <f> [--prefix-for feature=EPIC,…]` | Load an inventory, one JSON issue per line (see below), into an empty database |
-| `init`, `guide`, `help`, `version` | `version --json` also lists `features` (for example `overview`, `head`, `group-auto`) so a client can use a newer call only when the tracker has it |
+| `init`, `guide`, `help`, `version` | `version --json` also lists `features` (for example `overview`, `head`, `group-auto`, `update`) so a client can use a newer call only when the tracker has it, the contract version `api`, and `exe`: the path of the exe that answered (tells the per-project copies apart) |
+| `update [--check \| --from <file> \| --rollback]` | Replace this `ait` exe (see "Updating ait" below). No option: download the newest release if it is newer, check it and install it. `--check`: only say whether a newer release exists. `--from`: install an `ait.exe` or a release zip from this PC. `--rollback`: put back the exe the last update replaced |
 
 Every `--json` answer that comes from the database also carries `head`: the
 newest event number right after the command ran. A client can tag a cached
@@ -213,6 +214,11 @@ there now have waited, plus cycle and lead time. Dropping a card
 on In review submits it; dropping it on Released runs `ship`.
 Dropping a card on In progress claims it for you (session `dashboard`) with a lease you choose (60m prefilled, for example 2d); dropping it back on Ready releases it, and Done closes it with that claim. Imports and backups stay on the command line.
 
+The header shows the running version (`ait 0.2.0 (schema 8)`). Clicking it
+opens the version panel: the exe's path, "Check for a release", "Update to
+vX", "Install this file" (an `ait.exe` or release zip from this PC) and "Roll
+back to vY". Each change asks for a second click; see "Updating ait" below.
+
 The address can open a view directly: `#board`, `#list`, `#releases`, and
 `#board,chart` for the Flow chart (handy for bookmarks and links).
 
@@ -297,6 +303,36 @@ Not yet over the LAN: the dashboard (it stays on the host's 127.0.0.1), a
 `git fetch` before `ship`, and a guard against two PCs using the same session
 name, so give sessions names that include the PC (`pc2-a1`).
 
+## Updating ait
+
+`ait update` (or the version panel in the dashboard header) replaces the
+exe it runs from, so with one copy per project it updates that project's
+copy. Nothing changes unless every step passes:
+
+1. **Find the release.** `update_url` (default: the newest GitHub release of
+   ait) is read with the system's `curl`; the zip for this PC
+   (`*-windows-x64.zip`) and its `.sha256` are downloaded, and a zip that does
+   not match is refused. Offline: `OFFLINE` (exit 5), nothing changed.
+   `update_url = off` turns looking online off (`--from` still works).
+2. **Test the new exe.** It is unpacked (with the system's `tar`) and run as
+   `version --json`. It must answer, be ait, speak the same or a newer API and
+   know the database's schema; otherwise `UPDATE_REFUSED` (exit 4).
+3. **Back up** the database first if the new version has a newer schema.
+4. **Swap** while holding the database's write lock (waits up to 30 seconds
+   for running writes, else `BUSY`, nothing changed): `ait.exe` is renamed to
+   `ait.previous.exe` and the new exe takes its place. Agent calls already
+   running finish on the old exe; the next call uses the new one.
+5. **Restart.** A running `ait serve` (from that exe) notices the change,
+   stops taking dashboard writes, and starts the new exe on the same port
+   (LAN mode stays on); the dashboard page reloads by itself.
+
+`ait update --rollback` swaps `ait.exe` and `ait.previous.exe` back. It is
+refused when the previous exe does not know the database's current schema
+(the newer one may have upgraded it): restore a backup instead.
+
+On a remote-mode PC, `ait update` updates only its own exe (it has no
+database). Other PCs cannot run `update` on the host.
+
 ## Errors and exit codes
 
 With `--json`, an error is printed on stdout as
@@ -309,8 +345,8 @@ Without `--json`, a one-line message goes to stderr.
 | 1 | internal / database / disk error | `DB_ERROR`, `IO_ERROR`, `INTERNAL`, `REMOTE_PROTOCOL` (the host's answer was not understood) |
 | 2 | bad input or setup | `USAGE`, `INVALID_ID`, `INVALID_INPUT`, `INVALID_STATE`, `UNKNOWN_PREFIX`, `CONFIG`, `NO_SESSION`, `NO_DB`, `IMPORT_INVALID`, `REMOTE_AUTH` (wrong or revoked client token), `REMOTE_TLS` (host certificate does not match the pin) |
 | 3 | not found | `NOT_FOUND` |
-| 4 | conflict | `ALREADY_CLAIMED`, `CLAIM_STALE`, `STALE_GENERATION`, `NOT_CLAIMANT`, `NOT_CLAIMED`, `VERSION_CONFLICT`, `CYCLE`, `IN_USE`, `ID_TAKEN`, `GROUP_FULL`, `ALREADY_DONE`, `NOT_EMPTY`, `NOT_SHIPPABLE`, `REVIEWS_OPEN`, `REVIEW_NOT_STARTED`, `WIP_LIMIT` (retryable), `CRITERIA_OPEN` |
-| 5 | busy or host unreachable, retry shortly | `BUSY`, `REMOTE_UNREACHABLE`, `REMOTE_TIMEOUT` (the command may have run: check first) |
+| 4 | conflict | `ALREADY_CLAIMED`, `CLAIM_STALE`, `STALE_GENERATION`, `NOT_CLAIMANT`, `NOT_CLAIMED`, `VERSION_CONFLICT`, `CYCLE`, `IN_USE`, `ID_TAKEN`, `GROUP_FULL`, `ALREADY_DONE`, `NOT_EMPTY`, `NOT_SHIPPABLE`, `REVIEWS_OPEN`, `REVIEW_NOT_STARTED`, `WIP_LIMIT` (retryable), `CRITERIA_OPEN`, `UPDATE_REFUSED` (the new exe or download failed a check; nothing changed) |
+| 5 | busy or host unreachable, retry shortly | `BUSY`, `REMOTE_UNREACHABLE`, `REMOTE_TIMEOUT` (the command may have run: check first), `OFFLINE` (`ait update` could not reach `update_url`) |
 | 6 | nothing ready to claim | `NO_WORK` |
 | 7 | `check` found problems | |
 
