@@ -148,6 +148,22 @@ fn serve_answers_dashboard_and_api_on_localhost_only() {
     let (code, page) = get(port, "/");
     assert_eq!(code, 200);
     assert!(page.contains("<title>ait board</title>"));
+    // The periodic refresh must not reset what the owner is reading: every
+    // scrolling pane has a stable key the refresh restores its scroll from,
+    // and the issue pane is only redrawn when the issue changed.
+    for key in [
+        "data-sk=\"feed\"",
+        "data-sk=\"columns\"",
+        "cards.dataset.sk = \"col:\"",
+        "wrap.dataset.sk = \"list\"",
+        "\"detail:\" + i.id",
+        "function keepScroll(",
+        "return keepScroll(refreshNow)",
+        "showDetail(selected, true)",
+        "sig === detailSig",
+    ] {
+        assert!(page.contains(key), "dashboard lost scroll keeping: {key}");
+    }
     // Without allowed_origins no other page may frame the dashboard.
     let mut raw = TcpStream::connect(("127.0.0.1", port)).unwrap();
     raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();

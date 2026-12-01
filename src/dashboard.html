@@ -188,13 +188,13 @@ input.bad, select.bad, textarea.bad { border-color: var(--bad); box-shadow: 0 0 
   <span id="live"></span>
 </header>
 <section id="panels" aria-label="Overview">
-  <div class="panel" id="nextlist"><h2>Next up</h2><div id="nextbody" class="w">loading…</div></div>
-  <div class="panel" id="statsPanel"><h2>Flow: time in each column <select id="statsWindow" aria-label="time window" style="width:auto;font-size:12px"><option value="7d">7 days</option><option value="30d" selected>30 days</option><option value="">all time</option></select> <span class="seg" id="statsMode"><button type="button" data-m="table">Table</button><button type="button" data-m="chart">Chart</button></span></h2><div id="stats" class="w">loading…</div></div>
-  <div class="panel" id="roadmapPanel"><h2>Roadmap</h2><div id="roadmap"></div></div>
-  <div class="panel"><h2>Activity <span class="w" id="feedcount"></span></h2><ul id="feed"></ul></div>
+  <div class="panel" id="nextlist"><h2>Next up</h2><div id="nextbody" class="w" data-sk="next">loading…</div></div>
+  <div class="panel" id="statsPanel"><h2>Flow: time in each column <select id="statsWindow" aria-label="time window" style="width:auto;font-size:12px"><option value="7d">7 days</option><option value="30d" selected>30 days</option><option value="">all time</option></select> <span class="seg" id="statsMode"><button type="button" data-m="table">Table</button><button type="button" data-m="chart">Chart</button></span></h2><div id="stats" class="w" data-sk="stats">loading…</div></div>
+  <div class="panel" id="roadmapPanel"><h2>Roadmap</h2><div id="roadmap" data-sk="roadmap"></div></div>
+  <div class="panel"><h2>Activity <span class="w" id="feedcount"></span></h2><ul id="feed" data-sk="feed"></ul></div>
 </section>
 <main id="main">
-  <section id="columns" aria-label="Board columns"></section>
+  <section id="columns" data-sk="columns" aria-label="Board columns"></section>
   <section id="listview" aria-label="All issues" hidden></section>
   <section id="relview" aria-label="Releases" hidden></section>
   <aside>
@@ -422,6 +422,7 @@ function renderColumns() {
       h.append(n);
     } else h.append(el("span", "n", items.length));
     const cards = el("div", "cards");
+    cards.dataset.sk = "col:" + key;
     if (!items.length) cards.append(el("div", "empty", "nothing here"));
     for (const i of items) cards.append(card(i));
     col.append(h, cards);
@@ -869,13 +870,47 @@ function newDialog() {
   }]);
 }
 
+// ---------------------------------------------------------------- scroll
+// A re-render replaces elements, and a new element starts scrolled to the
+// top. Every pane that scrolls carries a stable data-sk key; keepScroll
+// remembers where each one (and the page itself) was and puts it back after
+// the render, so the periodic refresh never moves what the owner is reading.
+async function keepScroll(render) {
+  const saved = new Map();
+  for (const e of document.querySelectorAll("[data-sk]")) if (e.scrollTop || e.scrollLeft) saved.set(e.dataset.sk, [e.scrollTop, e.scrollLeft]);
+  const wx = window.scrollX, wy = window.scrollY;
+  try { return await render(); } finally {
+    for (const e of document.querySelectorAll("[data-sk]")) {
+      const s = saved.get(e.dataset.sk);
+      if (s) { e.scrollTop = s[0]; e.scrollLeft = s[1]; }
+    }
+    if (window.scrollX !== wx || window.scrollY !== wy) window.scrollTo(wx, wy);
+  }
+}
+// True while the owner has text selected inside el (re-rendering would drop
+// the selection).
+function selecting(el) {
+  const s = window.getSelection && window.getSelection();
+  return !!(s && !s.isCollapsed && s.anchorNode && el.contains(s.anchorNode));
+}
+
 // ---------------------------------------------------------------- detail
-async function showDetail(id) {
+// quiet: called by the refresh loop. It then leaves the pane alone when the
+// issue did not change or the owner is selecting text in it.
+let detailSig = "";
+async function showDetail(id, quiet) {
+  const same = selected === id && !document.getElementById("detail").hidden;
+  return keepScroll(() => detailRender(id, quiet && same));
+}
+async function detailRender(id, quiet) {
   selected = id;
   document.getElementById("main").classList.add("withdetail");
   const box = document.getElementById("detail");
   try {
     const v = await get("/api/issue/" + encodeURIComponent(id));
+    const sig = id + "\n" + JSON.stringify(v);
+    if (quiet && (sig === detailSig || selecting(box) || selected !== id)) return;
+    detailSig = sig;
     const i = v.issue;
     box.replaceChildren();
     const h = el("h2", null, i.id + "  " + i.title);
@@ -945,11 +980,12 @@ async function showDetail(id) {
         box.append(ni);
       }
     }
-    if (i.body) box.append(el("pre", null, i.body));
-    if (v.latest_handoff) { box.append(el("h3", null, "Latest handoff")); box.append(el("pre", null, v.latest_handoff.body)); }
+    const sk = (e, k) => { e.dataset.sk = "detail:" + i.id + ":" + k; return e; };
+    if (i.body) box.append(sk(el("pre", null, i.body), "body"));
+    if (v.latest_handoff) { box.append(el("h3", null, "Latest handoff")); box.append(sk(el("pre", null, v.latest_handoff.body), "handoff")); }
     if ((v.notes || []).length) {
       box.append(el("h3", null, "Notes (" + v.note_count + ")"));
-      const pre = el("pre");
+      const pre = sk(el("pre"), "notes");
       pre.textContent = v.notes.map(n => "[" + n.kind + " " + n.at + " " + (n.session || "-") + "] " + n.body).join("\n");
       box.append(pre);
     }
@@ -967,6 +1003,8 @@ async function showDetail(id) {
     box.hidden = false;
     renderColumns();
   } catch (e) {
+    if (quiet) return;
+    detailSig = "";
     box.replaceChildren(el("div", "m", "could not load " + id));
     box.hidden = false;
   }
@@ -1093,6 +1131,7 @@ async function renderList() {
   for (const id of [...s.picked]) if (!rows.some(r => r.id === id)) s.picked.delete(id);
   if (WRITABLE && s.picked.size) root.append(bulkBar());
   const wrap = el("div", "tablewrap");
+  wrap.dataset.sk = "list";
   const t = el("table");
   const hr = el("tr");
   if (WRITABLE) {
@@ -1296,7 +1335,8 @@ async function applySearch() {
 }
 
 // ---------------------------------------------------------------- refresh
-async function refresh() {
+function refresh() { return keepScroll(refreshNow); }
+async function refreshNow() {
   const win = document.getElementById("statsWindow").value;
   const [iv, av, rv, nv, sv] = await Promise.all([get("/api/issues"), get("/api/activity?limit=" + (feedLimit + 1)), get("/api/roadmap"), get("/api/next"), get("/api/stats" + (win ? "?since=" + win : ""))]);
   renderStats(sv);
@@ -1308,8 +1348,8 @@ async function refresh() {
     try { searchIds = new Set((await get("/api/list?limit=100000&q=" + encodeURIComponent(document.getElementById("search").value.trim()))).issues.map(x => x.id)); } catch (e) { /* keep the last result */ }
   }
   renderColumns();
-  if (view === "list" && !document.getElementById("listview").contains(document.activeElement)) renderList();
-  if (view === "releases") renderReleases();
+  if (view === "list" && !document.getElementById("listview").contains(document.activeElement) && !selecting(document.getElementById("listview"))) await renderList();
+  if (view === "releases" && !selecting(document.getElementById("relview"))) await renderReleases();
   renderFeed(av.events);
   renderRoadmap(rv);
   const count = col => issues.filter(i => i.column === col && onBoard(i)).length;
@@ -1328,7 +1368,7 @@ async function poll() {
     if (!dragId && (h.head !== head || Date.now() - lastFull > 30000)) {
       await refresh();
       const d = document.getElementById("detail");
-      if (selected && !d.hidden && !d.querySelector(".form") && !d.contains(document.activeElement)) showDetail(selected);
+      if (selected && !d.hidden && !d.querySelector(".form") && !d.contains(document.activeElement)) await showDetail(selected, true);
     }
     document.getElementById("live").textContent = "live · " + (WRITABLE ? "editable" : "read-only") + " · " + new Date().toLocaleTimeString();
   } catch (e) {
