@@ -124,6 +124,10 @@ explains the workflow; `ait help` lists every option.
 | `init` | `{"db", "schema"}` |
 | `add`, `edit` | `{"issue"}` |
 | `state` | `{"issue", "rollup": [ ... ]}` — `rollup` lists containers that moved automatically |
+| `version` | `{"version", "schema", "api", "mode", "features", "exe"}` (`exe`: path of the exe that answered; `remote` too in remote mode) |
+| `update --check` | `{"current", "latest", "tag", "available", "asset", "exe"}` |
+| `update`, `update --from f` | `{"updated": true, "from", "to", "new": {"version", "schema", "api"}, "source", "exe", "previous", "backup"}` (`backup`: path or null); when already up to date `{"updated": false, "current", "latest", "exe"}` |
+| `update --rollback` | `{"rolled_back": true, "from", "to", "exe", "previous"}` |
 | `move` | `{"issue"}` |
 | `delete` | `{"deleted", "title"}` |
 | `link`, `unlink` | `{"changed", "kind", "src", "dst"}` |
@@ -213,7 +217,8 @@ policy (see below), and close the connection.
 
 | path | body |
 |---|---|
-| `/api/version` | `{"api": 1, "ait": "0.1.0", "schema": 8, "writable": true, "lan": false, "features": [...]}` (`lan`: whether the LAN listener runs) |
+| `/api/version` | `{"api": 1, "ait": "0.1.0", "schema": 8, "writable": true, "lan": false, "features": [...], "exe", "updating", "pid"}` (`lan`: whether the LAN listener runs; `updating`: the exe is being replaced and the server is about to restart; `pid` changes when it has restarted) |
+| `/api/update/status` | `{"ait", "api", "schema", "exe", "previous", "online", "updating"}`: `previous` is `{"version", "schema", "api", "exe"}` of the exe kept for a rollback (or `{"exe", "error"}`, or null); `online` is false with `update_url = off` |
 | `/api/head` | `{"head": N}` — latest event `seq`; poll this cheaply and refetch when it changes |
 | `/api/overview?if_head=&limit=&notes_match=` | same as `ait overview --json` (`notes_match` is URL-encoded: `finish+,question%3A`) |
 | `/api/issues` | `{"head", "issues": [board item], "wip": {"in_progress": N, "in_review": N, "agent.<tier>": N}}` (configured limits only; count live items yourself from `issues`). Also `"agent_tiers": {tier: model}` (the configured `agent.<tier>` keys) |
@@ -281,6 +286,20 @@ X-Ait-Token: <token>
 5. Body at most 2 MB (else 400).
 
 The built-in page reads the token from `<meta name="ait-token">`.
+
+### Updating ait (POST /api/update)
+
+Same guards and token as `/api/run`; refused from the LAN listener.
+
+- `POST /api/update` with `{"action": "check" | "install" | "rollback"}`
+  (JSON) runs `ait update --check`, `ait update` or `ait update --rollback`.
+- `POST /api/update/upload` with an `ait.exe` or release zip as the body
+  (`Content-Type: application/octet-stream`, at most 64 MB) runs
+  `ait update --from` on it.
+- Success: `200 {"ok": true, "result": <the command's --json object>}`.
+  After an install or rollback the server restarts itself on the same port
+  with a new token: poll `/api/version` until `pid` changes, then reload.
+- While an update runs, `/api/run` and `/api/update` answer 503 `UPDATING`.
 
 ### Embedding in another local UI (`allowed_origins`)
 
@@ -394,3 +413,7 @@ answer within `remote_reply_timeout_ms`; the command may have run),
   `head` on every `--json` answer, `features` in `ait version` and
   `/api/version`, `add --group auto`, and `first_line` on note and handoff
   events.
+  Then (2026-12-01, additive): `ait update` (feature `update`),
+  `/api/update`, `/api/update/upload`, `/api/update/status`; `api` and `exe`
+  in `ait version`; `exe`, `updating` and `pid` in `/api/version`; error
+  codes `UPDATE_REFUSED`, `OFFLINE`, `UPDATING`.

@@ -32,6 +32,7 @@ mod serve;
 mod stats;
 mod time;
 mod tls;
+mod update;
 
 use args::Args;
 use error::{AitError, Result};
@@ -98,8 +99,10 @@ fn run(raw: Vec<String>) -> Result<Output> {
             let mut j = json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "schema": db::schema_version(),
+                "api": serve::API_VERSION,
                 "mode": mode,
                 "features": FEATURES,
+                "exe": update::current_exe().ok().map(|p| update::display(&p)),
             });
             if let (Some(t), Some(o)) = (&target, j.as_object_mut()) {
                 o.insert("remote".to_string(), json!(t));
@@ -131,6 +134,17 @@ fn run(raw: Vec<String>) -> Result<Output> {
             "session name '{s}' must be 1-64 characters of letters, digits and . _ : @ -"
         )));
     }
+    if cmd == "update" && remote::target(remote_opt.clone(), Some(&cfg))?.is_some() {
+        // A remote-mode PC has no database of its own: update just its exe.
+        let env = db::Env {
+            now: time::now_ms()?,
+            session,
+            cfg,
+            db_path: std::path::PathBuf::new(),
+            machine: None,
+        };
+        return update::cmd_update(None, &env, &a);
+    }
     if let Some(target) = remote::target(remote_opt, Some(&cfg))? {
         // Never open or create a local database in remote mode.
         let mut rest = raw;
@@ -159,7 +173,7 @@ fn run(raw: Vec<String>) -> Result<Output> {
 
 /// What this build supports beyond the API contract's base, so a client can
 /// switch to a newer call only when the tracker has it (`ait version`).
-pub const FEATURES: &[&str] = &["overview", "head", "group-auto"];
+pub const FEATURES: &[&str] = &["overview", "head", "group-auto", "update"];
 
 /// Runs one command. Also used by the dashboard, so its writes pass the
 /// same checks as the command line. Every answer that is a JSON object
@@ -215,6 +229,7 @@ fn dispatch_inner(cmd: &str, c: &rusqlite::Connection, env: &db::Env, a: &Args) 
         "export" => exchange::cmd_export(c, env, a),
         "import" => exchange::cmd_import(c, env, a),
         "serve" => serve::cmd_serve(c, env, a),
+        "update" => update::cmd_update(Some(c), env, a),
         "remote" => clients::cmd_remote(c, env, a),
         other => Err(AitError::usage(format!(
             "unknown command '{other}' (run `ait help`)"

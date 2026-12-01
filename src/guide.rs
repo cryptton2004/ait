@@ -67,6 +67,7 @@ Data
   init    check [--git] [--repo dir]    backup    export [--out f]
   import <export-file>    import --issues <file> [--prefix-for feature=EPIC,...]
   guide   help    version
+  update [--check | --from <exe or zip> | --rollback]   replace this ait exe (tested first)
 
 Exit codes: 0 ok, 1 internal, 2 usage or invalid input, 3 not found, 4 conflict, 5 busy (retry),
 6 nothing to claim, 7 check found problems. With --json, errors are printed as

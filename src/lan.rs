@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// Host jobs that never run for a remote PC.
-pub const REFUSED_COMMANDS: &[&str] = &["serve", "init", "import", "backup", "remote"];
+pub const REFUSED_COMMANDS: &[&str] = &["serve", "init", "import", "backup", "remote", "update"];
 
 /// Options a remote call may not pass: they would pick another database,
 /// config, identity or repository on the host, or write a host file.
@@ -177,7 +177,7 @@ pub fn prepare(env: &Env, a: &Args, dashboard_port: u16) -> Result<Lan> {
         .clone()
         .unwrap_or_else(|| tls_dir.join("key.pem"));
     let (tls, fingerprint) = crate::tls::server_config(&cert, &key)?;
-    let listener = TcpListener::bind((bind, port)).map_err(|e| {
+    let listener = crate::serve::bind_retry((bind, port)).map_err(|e| {
         AitError::new(
             "IO_ERROR",
             format!("cannot listen on {bind}:{port} for the LAN: {e}"),

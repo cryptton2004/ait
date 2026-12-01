@@ -175,11 +175,23 @@ dialog h2 { font-size: 15px; margin: 0 0 10px; }
 input.bad, select.bad, textarea.bad { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad); }
 .formerr { grid-column: 1 / -1; border: 1px solid var(--bad); border-left: 4px solid var(--bad); border-radius: 6px; padding: 6px 8px; margin: 8px 0; white-space: pre-line; overflow-wrap: anywhere; font-size: 13px; }
 .formerr .code { font: 12px ui-monospace, Consolas, monospace; color: var(--muted); }
+#verbtn { border: 0; background: transparent; color: var(--muted); padding: 0 4px; font-size: 12px; }
+#verbtn:hover { color: var(--text); text-decoration: underline; }
+#verdlg .running { font-size: 15px; margin: 0 0 2px; }
+#verdlg .running code { font: 600 14px ui-monospace, Consolas, monospace; }
+#verdlg .path { font: 12px ui-monospace, Consolas, monospace; color: var(--muted); overflow-wrap: anywhere; margin: 0 0 12px; }
+#verdlg .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+#verdlg .result { margin: 6px 0 10px; white-space: pre-line; overflow-wrap: anywhere; }
+#verdlg .result.err { color: var(--bad); }
+#verdlg .note { color: var(--muted); font-size: 12px; margin: 12px 0 0; }
+#verdlg h3 { font-size: 13px; margin: 14px 0 4px; }
+#verdlg input[type=file] { width: auto; max-width: 100%; }
 </style>
 </head>
 <body>
 <header>
   <h1>ait board</h1>
+  <button id="verbtn" type="button" title="ait version and updates">ait …</button>
   <span id="summary">loading…</span>
   <span id="nextup"></span>
   <span class="views" role="tablist"><button id="vboard" class="on" type="button">Board</button><button id="vlist" type="button">List</button><button id="vrel" type="button">Releases</button></span>
@@ -204,6 +216,17 @@ input.bad, select.bad, textarea.bad { border-color: var(--bad); box-shadow: 0 0 
 
 <dialog id="dlg"><form method="dialog" id="dlgform"></form></dialog>
 <div id="toast" hidden></div>
+<dialog id="verdlg" aria-labelledby="vertitle">
+  <h2 id="vertitle">ait version</h2>
+  <p class="running">Running <code id="vercur">…</code> <span id="verinfo"></span></p>
+  <p class="path" id="verexe"></p>
+  <div class="row"><button id="vercheck" type="button">Check for a release</button><button id="verupdate" type="button" class="primary" hidden></button></div>
+  <div class="result" id="verresult" hidden></div>
+  <div class="row" id="verupload"><input id="verfile" type="file" accept=".exe,.zip,application/zip,application/octet-stream" aria-label="ait.exe or release zip"><button id="verinstall" type="button" disabled>Install this file</button></div>
+  <div id="verprev" hidden><h3>Previous version</h3><div class="row"><span id="verprevinfo"></span><button id="verrollback" type="button" class="danger" hidden></button></div></div>
+  <p class="note">The new ait is tested before it replaces this one, and the database is backed up first if its schema changes. Agents' running calls finish on the old exe, the dashboard restarts on the same port, and this page reloads. Each change asks for a second click.</p>
+  <form method="dialog" class="row"><button value="close">Close</button></form>
+</dialog>
 
 <script>
 "use strict";
@@ -1395,6 +1418,137 @@ document.getElementById("search").addEventListener("input", () => { clearTimeout
   if (!v) { try { v = localStorage.getItem("ait-view"); } catch (e) { /* private mode */ } }
   if (v === "list" || v === "releases") setView(v);
 }
+// ---------------------------------------------------------------- version and updates
+// `ait update` from the page: check GitHub for a release, install it or a
+// file from this PC, or roll back. The server tests the new exe first and
+// restarts itself; this page waits for the new server, then reloads.
+const VER = { cur: null, pid: null, latest: null };
+async function verPost(path, body, ctype, retried) {
+  const headers = { "Content-Type": ctype, "X-Ait-Token": TOKEN };
+  const r = await fetch(path, { method: "POST", headers, body });
+  let v = {};
+  try { v = await r.json(); } catch (e) { /* not JSON */ }
+  if (r.status === 403 && !retried && v.error && /token/.test(v.error.message || "")) {
+    const t = await freshToken();
+    if (t && t !== TOKEN) { TOKEN = t; return verPost(path, body, ctype, true); }
+  }
+  if (!r.ok || v.error) throw new AitError(v.error || { message: "HTTP " + r.status });
+  return v.result;
+}
+function verResult(msg, isErr) {
+  const r = document.getElementById("verresult");
+  r.textContent = msg;
+  r.className = "result" + (isErr ? " err" : "");
+  r.hidden = !msg;
+}
+function verErr(e) { verResult((e.message || String(e)) + (e.code ? "  [" + e.code + "]" : ""), true); }
+// A second click within 6 seconds confirms; the button says so meanwhile.
+function twoClick(btn, label, confirmLabel, action) {
+  btn.textContent = label;
+  btn.onclick = async () => {
+    if (btn.dataset.armed !== "1") {
+      btn.dataset.armed = "1";
+      btn.textContent = confirmLabel;
+      clearTimeout(btn._t);
+      btn._t = setTimeout(() => { btn.dataset.armed = ""; btn.textContent = label; }, 6000);
+      return;
+    }
+    clearTimeout(btn._t);
+    btn.dataset.armed = "";
+    btn.textContent = label;
+    await action();
+  };
+}
+function verBusy(on) {
+  for (const id of ["vercheck", "verupdate", "verinstall", "verrollback"]) document.getElementById(id).disabled = on;
+  if (!on) document.getElementById("verinstall").disabled = !document.getElementById("verfile").files.length;
+}
+async function verLoad() {
+  try {
+    const v = await get("/api/version");
+    VER.cur = v.ait; VER.pid = v.pid;
+    document.getElementById("verbtn").textContent = "ait " + v.ait + " (schema " + v.schema + ")";
+  } catch (e) { /* the header keeps its placeholder */ }
+}
+async function verOpen() {
+  const d = document.getElementById("verdlg");
+  verResult("");
+  document.getElementById("verupdate").hidden = true;
+  for (const id of ["vercheck", "verupload"]) document.getElementById(id).hidden = !WRITABLE;
+  if (!d.open) d.showModal();
+  try {
+    const s = await get("/api/update/status");
+    document.getElementById("vercur").textContent = s.ait;
+    document.getElementById("verinfo").textContent = "(API " + s.api + ", schema " + s.schema + ")";
+    document.getElementById("verexe").textContent = s.exe || "";
+    document.getElementById("vercheck").hidden = !WRITABLE || !s.online;
+    const p = s.previous, pv = document.getElementById("verprev"), rb = document.getElementById("verrollback");
+    pv.hidden = !p;
+    if (p) {
+      document.getElementById("verprevinfo").textContent = p.error ? p.exe + ": " + p.error : "ait " + p.version + " (schema " + p.schema + "), kept as " + p.exe;
+      rb.hidden = !WRITABLE || !!p.error;
+      if (!p.error) twoClick(rb, "Roll back to v" + p.version, "Click again to roll back to v" + p.version, () => verChange({ action: "rollback" }));
+    }
+  } catch (e) { verErr(e); }
+}
+async function verCheck() {
+  verBusy(true);
+  verResult("Checking…");
+  try {
+    const r = await verPost("/api/update", JSON.stringify({ action: "check" }), "application/json");
+    const up = document.getElementById("verupdate");
+    if (r.available) {
+      verResult("Update to v" + r.latest + " available (running " + r.current + ").");
+      up.hidden = false;
+      twoClick(up, "Update to v" + r.latest, "Click again to update to v" + r.latest, () => verChange({ action: "install" }));
+    } else {
+      verResult("Up to date: the latest release is v" + r.latest + ".");
+      up.hidden = true;
+    }
+  } catch (e) {
+    verErr(e);
+  }
+  verBusy(false);
+}
+async function verChange(body) {
+  verBusy(true);
+  verResult(body.action === "rollback" ? "Rolling back…" : "Downloading and testing the new ait…");
+  try {
+    const r = await verPost("/api/update", JSON.stringify(body), "application/json");
+    verDone(r);
+  } catch (e) { verErr(e); verBusy(false); }
+}
+async function verInstallFile() {
+  const f = document.getElementById("verfile").files[0];
+  if (!f) return;
+  verBusy(true);
+  verResult("Uploading and testing " + f.name + "…");
+  try {
+    const r = await verPost("/api/update/upload", f, "application/octet-stream");
+    verDone(r);
+  } catch (e) { verErr(e); verBusy(false); }
+}
+// The exe was replaced: wait for the restarted server, then reload.
+async function verDone(r) {
+  if (r.updated === false) { verResult("Up to date: the latest release is v" + r.latest + "."); verBusy(false); return; }
+  let msg = r.rolled_back ? "Rolled back to ait " + r.to + "." : "Installed ait " + r.to + ".";
+  if (r.backup) msg += "\nDatabase backed up first: " + r.backup;
+  verResult(msg + "\nRestarting the dashboard…");
+  const old = VER.pid, start = Date.now();
+  while (Date.now() - start < 60000) {
+    await new Promise(res => setTimeout(res, 1000));
+    try {
+      const v = await get("/api/version");
+      if (v.pid !== old && !v.updating) { location.reload(); return; }
+    } catch (e) { /* restarting */ }
+  }
+  verResult(msg + "\nThe dashboard did not come back within a minute. Start ait serve again.", true);
+}
+document.getElementById("verbtn").addEventListener("click", verOpen);
+document.getElementById("vercheck").addEventListener("click", verCheck);
+document.getElementById("verfile").addEventListener("change", () => { document.getElementById("verinstall").disabled = !document.getElementById("verfile").files.length; });
+twoClick(document.getElementById("verinstall"), "Install this file", "Click again to install this file", verInstallFile);
+verLoad();
 if (WRITABLE) {
   const nb = document.getElementById("newbtn");
   nb.hidden = false;

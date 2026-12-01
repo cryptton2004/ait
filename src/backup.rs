@@ -107,6 +107,20 @@ pub fn auto(c: &Connection, env: &Env) -> Result<Option<PathBuf>> {
 
 pub fn cmd_backup(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     a.expect(&[], 0)?;
+    let (path, removed) = backup_with_prune(c, env)?;
+    let p = path.display().to_string();
+    Ok(Output::new(
+        json!({"backup": p, "pruned": removed.iter().map(|r| r.display().to_string()).collect::<Vec<_>>()}),
+        format!("backup written to {p}"),
+    ))
+}
+
+/// A backup now (`ait backup`, and `ait update` before a schema change).
+pub fn backup_now(c: &Connection, env: &Env) -> Result<PathBuf> {
+    Ok(backup_with_prune(c, env)?.0)
+}
+
+fn backup_with_prune(c: &Connection, env: &Env) -> Result<(PathBuf, Vec<PathBuf>)> {
     let dir = backup_dir(env);
     let stamp: String = iso(env.now)[..19].chars().filter(|ch| *ch != ':').collect();
     let mut path = dir.join(format!("tracker-{stamp}.db"));
@@ -121,11 +135,7 @@ pub fn cmd_backup(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     } else {
         Vec::new()
     };
-    let p = path.display().to_string();
-    Ok(Output::new(
-        json!({"backup": p, "pruned": removed.iter().map(|r| r.display().to_string()).collect::<Vec<_>>()}),
-        format!("backup written to {p}"),
-    ))
+    Ok((path, removed))
 }
 
 #[cfg(test)]

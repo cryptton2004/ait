@@ -49,8 +49,8 @@ impl AitError {
             "ALREADY_CLAIMED" | "CLAIM_STALE" | "STALE_GENERATION" | "NOT_CLAIMANT"
             | "NOT_CLAIMED" | "VERSION_CONFLICT" | "CYCLE" | "IN_USE" | "NOT_EMPTY"
             | "ID_TAKEN" | "GROUP_FULL" | "ALREADY_DONE" | "NOT_SHIPPABLE" | "REVIEWS_OPEN"
-            | "REVIEW_NOT_STARTED" | "WIP_LIMIT" | "CRITERIA_OPEN" => 4,
-            "BUSY" | "REMOTE_UNREACHABLE" | "REMOTE_TIMEOUT" => 5,
+            | "REVIEW_NOT_STARTED" | "WIP_LIMIT" | "CRITERIA_OPEN" | "UPDATE_REFUSED" => 4,
+            "BUSY" | "REMOTE_UNREACHABLE" | "REMOTE_TIMEOUT" | "OFFLINE" => 5,
             "NO_WORK" => 6,
             "CHECK_FAILED" => 7,
             _ => 1,
