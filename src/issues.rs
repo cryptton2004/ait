@@ -788,10 +788,21 @@ pub fn cmd_add(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
             "criteria",
             "labels",
             "due",
+            "group",
         ],
         2,
     )?;
     let spec = a.req_pos(0, "PREFIX (e.g. CORE), group (CORE-2) or full id")?;
+    let auto_group = match a.opt("group").map(str::trim) {
+        None => false,
+        Some(g) if g.eq_ignore_ascii_case("auto") => true,
+        Some(g) => {
+            return Err(AitError::usage(format!(
+                "--group takes only 'auto' (got '{}'); to pick a group, write it in the id: CORE-2",
+                line(g, 40)
+            )));
+        }
+    };
     let new_criteria = a
         .opt("criteria")
         .map(crate::criteria::parse_lines)
@@ -835,6 +846,7 @@ pub fn cmd_add(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
         let hint = ids::Hint {
             parent: parent.as_deref(),
             container,
+            auto_group,
         };
         let id = ids::allocate(c, &env.cfg.prefixes, spec, after.as_deref(), hint)?;
         let pos = match after.as_deref() {

@@ -41,6 +41,10 @@ where the last session stopped.
 - **Guard rails, not prompts:** acceptance criteria must be checked (with
   evidence) before review or done, reviews gate their parent, WIP limits are
   enforced, and owner approvals decide what agents may pick up.
+- **One call for a dashboard:** `ait overview --json` returns counts, WIP,
+  the build queue and every issue that needs attention (with reviews,
+  criteria, who moved it and matching notes) from one snapshot;
+  `--if-head N` makes "has anything changed?" nearly free.
 - **Errors an agent can act on:** `{"error":{"code","message","retryable"}}`
   with a meaningful exit code (busy = retry, conflict = stop).
 - **Self-documenting:** `ait guide` prints the whole agent workflow; paste it

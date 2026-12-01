@@ -24,8 +24,12 @@ accepts) raises the version to 2, gets a note in this file, and the old
 behaviour stays documented until it is removed.
 
 Check compatibility at start-up with `GET /api/version` (HTTP) or
-`ait version --json` (CLI: `{"version", "schema", "mode"}`; `mode` is
-`local` or `remote`, and remote mode adds `"remote": "host:port"`).
+`ait version --json` (CLI: `{"version", "schema", "mode", "features"}`;
+`mode` is `local` or `remote`, and remote mode adds `"remote": "host:port"`).
+`features` lists optional abilities by name, so a client can use them only
+when present: `overview` (the `overview` command and `/api/overview`),
+`head` (`head` on every answer), `group-auto` (`add --group auto`).
+`/api/version` on both listeners carries the same `features`.
 
 ## 2. Common shapes
 
@@ -108,7 +112,10 @@ Most refusals that an owner may override say so in `message` (`--force`).
 ## 4. CLI with `--json`
 
 Run any command with `--json`; stdout then holds exactly one JSON object
-(success shape below, or the error shape above). Identify yourself with
+(success shape below, or the error shape above). Every success object of a
+command that opens the database also carries `head` (int): the newest event
+`seq` right after the command ran (`version`, `help` and `guide` do not
+open it). Use it to tag cached answers. Identify yourself with
 `AIT_SESSION=<name>` or `--as <name>` for claims and writes. `ait guide`
 explains the workflow; `ait help` lists every option.
 
@@ -136,6 +143,7 @@ explains the workflow; `ait help` lists every option.
 | `criteria` | `{"id", "criteria": [criterion]}` |
 | `board` | `{"counts", "in_progress", "ready", "stale", "attention", "done_recent", "head", "generated_at", "approvals_in_use"}` |
 | `activity` | `{"head", "events": [event]}` |
+| `overview` | see **Overview** below; with `--if-head N` and no change since, only `{"head": N, "unchanged": true}` |
 | `roadmap` | `{"releases", "milestones", "features"}`, each item with a `rollup` |
 | `stats` | see `/api/stats` |
 | `check` | `{"ok", "issues", "problems": [{"code", "issue", "message"}]}` (exit 7 when not ok) |
@@ -154,7 +162,43 @@ codes such as `STATE`, `TYPE`, `NEEDS`, `REVIEW_WAITS`, `WIP_LIMIT`,
 
 **Event** (activity): `seq` (int, strictly rising), `at`, `at_ms`,
 `session`, `issue`, `action`, `details` (object; content depends on
-`action`, informational only).
+`action`, informational only). `note` and `handoff` events carry
+`details.first_line` (the note's first line, at most 120 characters).
+
+**Overview** (`ait overview --json [--if-head N] [--limit N] [--notes-match P1,P2]`,
+`GET /api/overview?if_head=&limit=&notes_match=`). Read-only; one read
+transaction, so every number comes from the same moment.
+
+| field | meaning |
+|---|---|
+| `head` | newest event `seq` of this snapshot |
+| `version`, `now`, `limit` | ait version, the time of the answer, the cap used (default 30, 1..1000) |
+| `counts` | issues per state (every state), plus `in_progress` (live claims) and `stale` (expired claims) |
+| `wip` | per configured limit (`in_progress`, `in_review`, `agent.<tier>`): `{"limit", "used"}` |
+| `next` | what `next` offers, best first, at most `limit`: `{"id", "title", "type", "state", "agent", "priority"}` |
+| `issues` | issues in `blocked`, `decision`, `in_review`, `ready`, `idea`, `planned` (grouped in that order, each state capped at `limit`, ait's order inside), then every claimed issue (live or stale) not already listed, whatever its state |
+
+Each item of `issues`: `id`, `title`, `type`, `state`, `reason`, `parent`,
+`agent`, `priority`, `labels`, `created_at`, `updated_at`, plus
+
+- `added_by`: session that added it (null when added without a session
+  name, or imported);
+- `state_moved_by`: the sessions that changed its state (`state`, `done`,
+  `reopen`, `ship`), first mover first; `null` stands for a change made
+  without a session name. Automatic container moves are not counted;
+- `claim`: `{"session", "status": "live"|"stale", "generation", "lease_until"}` or null;
+- `criteria`: `{"total", "checked"}`;
+- `reviews`: its review children, `{"id", "state", "done_at", "closed_by"}`
+  (`closed_by` = session of the last `done`);
+- `notes`: one key per `--notes-match` prefix (case-sensitive; leading
+  spaces of a prefix are ignored, trailing spaces count), each the newest
+  note whose text starts with it, `{"body", "at", "session", "generation",
+  "kind"}`, or null. An empty object without `--notes-match`. At most 20
+  prefixes of up to 100 characters.
+
+`--if-head N` / `if_head=N`: when `head` is still `N` the answer is only
+`{"head": N, "unchanged": true}`. Every write (notes included) raises the
+head.
 
 ## 5. HTTP API (`ait serve`)
 
@@ -169,8 +213,9 @@ policy (see below), and close the connection.
 
 | path | body |
 |---|---|
-| `/api/version` | `{"api": 1, "ait": "0.1.0", "schema": 8, "writable": true, "lan": false}` (`lan`: whether the LAN listener runs) |
+| `/api/version` | `{"api": 1, "ait": "0.1.0", "schema": 8, "writable": true, "lan": false, "features": [...]}` (`lan`: whether the LAN listener runs) |
 | `/api/head` | `{"head": N}` — latest event `seq`; poll this cheaply and refetch when it changes |
+| `/api/overview?if_head=&limit=&notes_match=` | same as `ait overview --json` (`notes_match` is URL-encoded: `finish+,question%3A`) |
 | `/api/issues` | `{"head", "issues": [board item], "wip": {"in_progress": N, "in_review": N, "agent.<tier>": N}}` (configured limits only; count live items yourself from `issues`). Also `"agent_tiers": {tier: model}` (the configured `agent.<tier>` keys) |
 | `/api/issue/<ID>` | same object as `ait show --json` (50 notes) |
 | `/api/next` | `{"build": [issue], "frame": [issue]}` — top 10 of `next` and `next --frame` |
@@ -345,3 +390,7 @@ answer within `remote_reply_timeout_ms`; the command may have run),
   `mode` (and `remote`) in `ait version`, `lan` in `/api/version`, error codes
   `REMOTE_UNREACHABLE`, `REMOTE_TIMEOUT`, `REMOTE_AUTH`, `REMOTE_TLS`,
   `REMOTE_PROTOCOL`.
+  Then (2026-12-01, additive): `ait overview` and `GET /api/overview`,
+  `head` on every `--json` answer, `features` in `ait version` and
+  `/api/version`, `add --group auto`, and `first_line` on note and handoff
+  events.

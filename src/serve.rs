@@ -743,6 +743,7 @@ fn handle(mut s: TcpStream, base: &Env, srv: &Server) -> std::io::Result<()> {
             "schema": db::schema_version(),
             "writable": srv.writable,
             "lan": srv.lan,
+            "features": crate::FEATURES,
         })),
         "/api/board" => db::read(c, |c| board::board_json(c, &env, 50)),
         "/api/issues" => db::read(c, |c| issues_view(c, &env)),
@@ -750,6 +751,20 @@ fn handle(mut s: TcpStream, base: &Env, srv: &Server) -> std::io::Result<()> {
         "/api/next" => next_view(c, &env),
         "/api/list" => db::read(c, |c| list_view(c, &env, q)),
         "/api/releases" => db::read(c, |c| releases_view(c, &env)),
+        "/api/overview" => {
+            let limit = query(q, "limit")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(30_i64)
+                .clamp(1, 1000);
+            let if_head = query(q, "if_head").and_then(|v| v.parse().ok());
+            let notes = query_dec(q, "notes_match");
+            match crate::overview::parse_prefixes(notes.as_deref()) {
+                Ok(p) => db::read(c, |c| {
+                    crate::overview::overview_json(c, &env, limit, &p, if_head)
+                }),
+                Err(e) => Err(e),
+            }
+        }
         "/api/stats" => {
             let since = query(q, "since")
                 .map(crate::time::parse_duration)

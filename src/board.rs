@@ -281,6 +281,9 @@ pub fn event_summary(e: &Value) -> String {
                 .unwrap_or_default()
         ),
         "delete" => format!("deleted: {}", line(s(d, "title"), 60)),
+        "note" | "handoff" if !s(d, "first_line").is_empty() => {
+            format!("{}: {}", s(e, "action"), line(s(d, "first_line"), 60))
+        }
         other => other.to_string(),
     }
 }

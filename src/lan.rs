@@ -271,6 +271,7 @@ fn route(req: &crate::serve::Request, base: &Env) -> (&'static str, Value) {
                 "ait": env!("CARGO_PKG_VERSION"),
                 "schema": db::schema_version(),
                 "lan": true,
+                "features": crate::FEATURES,
             }),
         ),
         ("POST", "/api/cli") => cli(req, base),

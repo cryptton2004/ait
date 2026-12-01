@@ -90,7 +90,8 @@ fn add_note(
         env,
         Some(id),
         kind,
-        json!({"note": nid, "generation": generation}),
+        json!({"note": nid, "generation": generation,
+               "first_line": line(body.trim_start().lines().next().unwrap_or(""), 120)}),
     )?;
     let sql = format!("SELECT {NOTE_COLS} FROM notes WHERE id = ?1");
     Ok(c.query_row(&sql, [nid], note_json)?)
