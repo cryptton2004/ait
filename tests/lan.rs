@@ -637,7 +637,12 @@ fn file_options_are_read_and_output_files_written_on_the_client() {
     assert_eq!(v, json!({"id": issue, "out": "brief.md"}));
     let md = std::fs::read_to_string(pc.dir.join("brief.md")).unwrap();
     let host_md = t.ok(None, &["brief", &issue])["markdown"].clone();
-    assert_eq!(md, host_md.as_str().unwrap());
+    // The two briefs are made a moment apart, so the "produced ... on <time>"
+    // stamp may differ by a second; everything else must match exactly.
+    assert_eq!(
+        without_brief_time(&md),
+        without_brief_time(host_md.as_str().unwrap())
+    );
     assert!(!t.path("brief.md").exists());
     let o = pc.run(None, &["export", "--out", "all.jsonl"]);
     assert_eq!(o.code, 0, "{}", o.stderr);
@@ -841,4 +846,14 @@ fn the_lan_port_checks_every_request() {
     t.ok(None, &["remote", "revoke", "pc2"]);
     let (st, v) = post_cli(port, Some(&token), &list);
     assert_eq!((st, err_code(&v).as_str()), (403, "REMOTE_AUTH"));
+}
+
+/// A brief with the time it was produced blanked out.
+fn without_brief_time(md: &str) -> String {
+    let marker = "produced by `ait brief` on ";
+    let Some(start) = md.find(marker).map(|i| i + marker.len()) else {
+        panic!("no production stamp in brief: {md}");
+    };
+    let end = start + md[start..].find(". ").expect("stamp ends with '. '");
+    format!("{}<time>{}", &md[..start], &md[end..])
 }
