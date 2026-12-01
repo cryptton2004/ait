@@ -25,6 +25,7 @@ mod issues;
 mod lan;
 mod notes;
 mod output;
+mod overview;
 mod remote;
 mod roadmap;
 mod serve;
@@ -98,6 +99,7 @@ fn run(raw: Vec<String>) -> Result<Output> {
                 "version": env!("CARGO_PKG_VERSION"),
                 "schema": db::schema_version(),
                 "mode": mode,
+                "features": FEATURES,
             });
             if let (Some(t), Some(o)) = (&target, j.as_object_mut()) {
                 o.insert("remote".to_string(), json!(t));
@@ -155,9 +157,24 @@ fn run(raw: Vec<String>) -> Result<Output> {
     dispatch(&cmd, &conn, &env, &a)
 }
 
+/// What this build supports beyond the API contract's base, so a client can
+/// switch to a newer call only when the tracker has it (`ait version`).
+pub const FEATURES: &[&str] = &["overview", "head", "group-auto"];
+
 /// Runs one command. Also used by the dashboard, so its writes pass the
-/// same checks as the command line.
+/// same checks as the command line. Every answer that is a JSON object
+/// carries `head`: the newest event seq right after the command ran.
 pub fn dispatch(cmd: &str, c: &rusqlite::Connection, env: &db::Env, a: &Args) -> Result<Output> {
+    let mut out = dispatch_inner(cmd, c, env, a)?;
+    if let Some(o) = out.json.as_object_mut()
+        && !o.contains_key("head")
+    {
+        o.insert("head".to_string(), json!(board::head(c)?));
+    }
+    Ok(out)
+}
+
+fn dispatch_inner(cmd: &str, c: &rusqlite::Connection, env: &db::Env, a: &Args) -> Result<Output> {
     match cmd {
         "init" => {
             a.expect(&[], 0)?;
@@ -191,6 +208,7 @@ pub fn dispatch(cmd: &str, c: &rusqlite::Connection, env: &db::Env, a: &Args) ->
         "handoff" => notes::cmd_handoff(c, env, a),
         "brief" => notes::cmd_brief(c, env, a),
         "board" => board::cmd_board(c, env, a),
+        "overview" => overview::cmd_overview(c, env, a),
         "activity" => board::cmd_activity(c, env, a),
         "check" => check::cmd_check(c, env, a),
         "backup" => backup::cmd_backup(c, env, a),

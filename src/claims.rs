@@ -288,7 +288,7 @@ pub fn submit_for_review(c: &Connection, env: &Env, id: &str, force: bool) -> Re
 }
 
 /// Live claims, optionally only on issues of one agent tier.
-fn live_claims(c: &Connection, env: &Env, tier: Option<&str>) -> Result<i64> {
+pub fn live_claims(c: &Connection, env: &Env, tier: Option<&str>) -> Result<i64> {
     Ok(c.query_row(
         "SELECT COUNT(*) FROM claims cl JOIN issues i ON i.id = cl.issue
          WHERE cl.session IS NOT NULL AND cl.lease_until > ?1 AND (?2 IS NULL OR i.agent = ?2)",

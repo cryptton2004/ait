@@ -930,3 +930,36 @@ fn event_stream_pushes_changes() {
     assert!(got.contains("id: 2\n"), "{got}");
     assert!(got.contains("\"title\":\"second\""), "{got}");
 }
+
+#[test]
+fn serve_answers_the_overview() {
+    let t = T::new("serve_overview");
+    t.ok(None, &["add", "CORE", "one"]);
+    t.ok(Some("a1"), &["claim", "CORE-1-00"]);
+    t.ok(
+        Some("a1"),
+        &["note", "CORE-1-00", "finish held: protected path"],
+    );
+    let (_server, port) = start_server(&t, &[]);
+    let (code, body) = get(
+        port,
+        "/api/overview?limit=5&notes_match=finish+,question%3A",
+    );
+    assert_eq!(code, 200, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let head = v["head"].as_i64().unwrap();
+    assert_eq!(v["issues"][0]["id"], "CORE-1-00");
+    assert_eq!(
+        v["issues"][0]["notes"]["finish "]["body"],
+        "finish held: protected path"
+    );
+    assert_eq!(
+        v["issues"][0]["notes"]["question:"],
+        serde_json::Value::Null
+    );
+    let (_, body) = get(port, &format!("/api/overview?if_head={head}"));
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, serde_json::json!({"head": head, "unchanged": true}));
+    let (_, body) = get(port, "/api/version");
+    assert!(body.contains("\"overview\""), "{body}");
+}

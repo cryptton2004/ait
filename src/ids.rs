@@ -108,6 +108,9 @@ pub struct Hint<'a> {
     /// A feature, milestone or release opens a new group (`CORE-2-00`); the
     /// numbers after `-00` are for the issues under it.
     pub container: bool,
+    /// `--group auto`: when the parent's group is full, place the issue as
+    /// if it had no parent (it keeps its parent link).
+    pub auto_group: bool,
 }
 
 /// Picks a new id. `spec` is a prefix (`CORE`), a group (`CORE-2`) or a full
@@ -171,16 +174,20 @@ pub fn allocate(
             .filter(|(pp, _, _)| *pp == prefix)
             .map(|(_, pg, _)| pg);
         if let Some(pg) = parent_group {
-            return match used.iter().filter(|x| x.0 == pg).map(|x| x.1).max() {
-                None => Ok(format_id(&prefix, pg, 0)),
-                Some(n) if n < 99 => Ok(format_id(&prefix, pg, n + 1)),
-                Some(_) => Err(AitError::new(
-                    "GROUP_FULL",
-                    format!(
-                        "group {prefix}-{pg} (of the parent) has no free numbers left; pass a group or id explicitly"
-                    ),
-                )),
-            };
+            match used.iter().filter(|x| x.0 == pg).map(|x| x.1).max() {
+                None => return Ok(format_id(&prefix, pg, 0)),
+                Some(n) if n < 99 => return Ok(format_id(&prefix, pg, n + 1)),
+                // `--group auto`: placed as if it had no parent (below).
+                Some(_) if hint.auto_group => {}
+                Some(_) => {
+                    return Err(AitError::new(
+                        "GROUP_FULL",
+                        format!(
+                            "group {prefix}-{pg} (of the parent) has no free numbers left; pass --group auto, a group or an id"
+                        ),
+                    ));
+                }
+            }
         }
         if hint.container {
             return match used.iter().map(|x| x.0).max() {
@@ -319,6 +326,7 @@ mod tests {
         let feature = Hint {
             parent: None,
             container: true,
+            auto_group: false,
         };
         assert_eq!(
             allocate(&c, &[], "CORE", None, feature).unwrap(),
@@ -335,6 +343,7 @@ mod tests {
         let under = |p| Hint {
             parent: Some(p),
             container: false,
+            auto_group: false,
         };
         assert_eq!(
             allocate(&c, &[], "CORE", None, under("CORE-1-00")).unwrap(),
@@ -354,6 +363,7 @@ mod tests {
         let sub = Hint {
             parent: Some("CORE-2-00"),
             container: true,
+            auto_group: false,
         };
         assert_eq!(allocate(&c, &[], "CORE", None, sub).unwrap(), "CORE-2-01");
         // A parent with another prefix does not choose the group.
@@ -375,6 +385,40 @@ mod tests {
                 .code,
             "GROUP_FULL"
         );
+    }
+
+    #[test]
+    fn group_auto_places_a_child_of_a_full_group_like_a_loose_issue() {
+        let c = db();
+        c.execute_batch(
+            "INSERT INTO issues(id, type) VALUES ('FW-100-00', 'feature'), ('FW-100-99', 'task'),
+                                                 ('FW-101-00', 'task'), ('FW-102-00', 'feature');",
+        )
+        .unwrap();
+        let child = |auto_group| Hint {
+            parent: Some("FW-100-00"),
+            container: false,
+            auto_group,
+        };
+        // Without `--group auto` a full parent group is still refused.
+        assert_eq!(
+            allocate(&c, &[], "FW", None, child(false))
+                .unwrap_err()
+                .code,
+            "GROUP_FULL"
+        );
+        // With it, the newest group that is not a feature's (FW-101).
+        assert_eq!(
+            allocate(&c, &[], "FW", None, child(true)).unwrap(),
+            "FW-101-01"
+        );
+        // A parent group with room still wins over `--group auto`.
+        let roomy = Hint {
+            parent: Some("FW-102-00"),
+            container: false,
+            auto_group: true,
+        };
+        assert_eq!(allocate(&c, &[], "FW", None, roomy).unwrap(), "FW-102-01");
     }
 
     #[test]

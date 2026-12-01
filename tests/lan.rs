@@ -216,6 +216,10 @@ fn remote_mode_runs_commands_on_the_host_and_never_opens_a_local_db() {
     let o = pc.run(Some("pc2-a1"), &["show", "CORE-1-00"]);
     assert_eq!(o.code, 0);
     assert!(o.stdout.contains("first"), "{}", o.stdout);
+    // The overview (and `head`) come from the host's database.
+    let v = pc.ok(None, &["overview"]);
+    assert_eq!(v["issues"][0]["claim"]["session"], "pc2-a1", "{v}");
+    assert_eq!(v["head"], t.ok(None, &["activity", "--limit", "1"])["head"]);
 
     // version tells the mode; the remote one needs no host round trip.
     let v = pc.ok(None, &["version"]);

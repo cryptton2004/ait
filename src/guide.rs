@@ -15,7 +15,7 @@ Planning
       [--needs ID[:state],ID] [--discovered-from ID] [--criteria \"one per line\"]
       [--type task|bug|feature|milestone|release|review]
       [--priority P0..P4] [--agent tier] [--effort low..max] [--reviewer r]
-      [--release ID] [--labels a,b] [--due YYYY-MM-DD]
+      [--release ID] [--labels a,b] [--due YYYY-MM-DD] [--group auto]
   edit <ID> [same fields as add] [--version N] [--gen N] [--force]
   state <ID> <idea|planned|ready|blocked|decision|dropped|in_review> [--reason r] [--gen N] [--force]
   move <ID> --before ID | --after ID | --top | --bottom
@@ -53,6 +53,7 @@ Context
 
 Progress
   board [--limit N]    activity [--since 1h] [--after SEQ] [--issue ID] [--limit N]
+  overview [--if-head N] [--limit N] [--notes-match \"question:,answer:\"]   one-call dashboard data
   stats [--since 7d]   time in each column, cycle time, lead time
   serve [--port N] [--read-only]   local dashboard on http://127.0.0.1 (edits run
                        the same commands, with the same checks)
