@@ -64,7 +64,7 @@ fn after_also_lets_work_through_while_the_earlier_one_is_in_review() {
 }
 
 #[test]
-fn waiting_after_issues_go_behind_free_work_and_keep_chain_order() {
+fn waiting_after_issues_go_behind_free_work_of_the_same_priority_and_keep_chain_order() {
     let t = T::new("after-chain");
     // A chain c1 -> c2 -> c3 (each `after` the previous) plus a free issue.
     t.ok_at(None, T0, &["add", "CORE", "c3"]); // CORE-1-00
@@ -78,12 +78,21 @@ fn waiting_after_issues_go_behind_free_work_and_keep_chain_order() {
         ids(&v),
         ["CORE-1-02", "CORE-1-03", "CORE-1-01", "CORE-1-00"]
     );
-    // Higher priority does not jump ahead of its own earlier issue.
+    // Priority wins over the order: a P0 issue comes first even while its
+    // earlier issues are open.
     t.ok_at(None, T0, &["edit", "CORE-1-00", "--priority", "P0"]);
     let v = t.ok_at(None, T0, &["next"]);
     assert_eq!(
         ids(&v),
-        ["CORE-1-02", "CORE-1-03", "CORE-1-01", "CORE-1-00"]
+        ["CORE-1-00", "CORE-1-02", "CORE-1-03", "CORE-1-01"]
+    );
+    // And lower-priority free work stays behind a waiting P2 chain.
+    t.ok_at(None, T0, &["edit", "CORE-1-00", "--priority", "P2"]);
+    t.ok_at(None, T0, &["edit", "CORE-1-03", "--priority", "P3"]);
+    let v = t.ok_at(None, T0, &["next"]);
+    assert_eq!(
+        ids(&v),
+        ["CORE-1-02", "CORE-1-01", "CORE-1-00", "CORE-1-03"]
     );
     // Dropping the head clears the order for the next one in line.
     t.ok_at(
@@ -92,7 +101,7 @@ fn waiting_after_issues_go_behind_free_work_and_keep_chain_order() {
         &["state", "CORE-1-02", "dropped", "--reason", "not needed"],
     );
     let v = t.ok_at(None, T0, &["next"]);
-    assert_eq!(ids(&v), ["CORE-1-01", "CORE-1-03", "CORE-1-00"]);
+    assert_eq!(ids(&v), ["CORE-1-01", "CORE-1-00", "CORE-1-03"]);
 }
 
 #[test]

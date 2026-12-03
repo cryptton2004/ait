@@ -427,7 +427,7 @@ pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result
     } else {
         after_waits(c)?
     };
-    let mut ids: Vec<String> = rows
+    let mut ids: Vec<(String, String)> = rows
         .into_iter()
         .filter(|(id, agent, prio, kind)| {
             (p.frame
@@ -443,14 +443,17 @@ pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result
                 && (p.frame || agent.as_ref().is_none_or(|a| !full_tiers.contains(a)))
                 && ap.check(id, t, scope).ok()
         })
-        .map(|r| r.0)
+        .map(|r| (r.0, r.2))
         .collect();
-    // `after` links only order work: an issue with an unfinished earlier
-    // issue goes behind every issue without one, and the fewer earlier
-    // issues are left the sooner it comes. The sort is stable, so the
-    // usual priority/order ranking holds within each group.
-    ids.sort_by_key(|id| waits.get(id).copied().unwrap_or(0));
-    Ok(ids)
+    // `after` links only order work: within one priority, an issue with an
+    // unfinished earlier issue goes behind those without one, and the fewer
+    // earlier issues are left the sooner it comes. Priority still wins. The
+    // sort is stable, so the usual order holds within each group.
+    ids.sort_by(|a, b| {
+        let w = |id: &String| waits.get(id).copied().unwrap_or(0);
+        a.1.cmp(&b.1).then(w(&a.0).cmp(&w(&b.0)))
+    });
+    Ok(ids.into_iter().map(|x| x.0).collect())
 }
 
 /// For every issue with an unfinished `after` issue: how many unfinished

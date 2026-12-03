@@ -93,7 +93,7 @@ Every command accepts `--json` (machine output), `--as <session>`,
 | `repair [--dry-run]` | One pass of the rollup over every parent: closes framed parents and containers whose children all finished before the rollup covered them (for example a task left `planned` after all its child issues were done). `--dry-run` lists what would move. Safe to run again: it changes nothing once every parent matches its children |
 | `ship <ID> [--ref r] [--force]` | Release a release, milestone or feature: every member must be done or dropped, and every done task merged into `main` (with the `Issue-ID` trailer, or in `git_baseline`) and, when `origin/main` exists, pushed. Marks the container and its done members `released`. `--force` skips the git checks |
 | `roadmap [--all]` | Releases, milestones and features, each with done/total, percent, in progress, the next offered member, open decisions and blocked members. A container's members are its children (`parent`) and everything whose `release` is it, recursively |
-| `next` | What would be offered, by priority then order; an issue ordered `after` an unfinished one comes after the rest (`--prefix`, `--limit`, `--agent`, `--priority`, `--type`; tasks and bugs (and reviews) unless `--type` is given). `--claim` claims the top one. `--take-stale` also takes over expired claims. `--frame` offers `idea`/`planned` issues with a frame approval instead. `--explain ID` says why an issue isn't offered and names the approval cause (`FRAME_ONLY`, `EXPIRED`, `EXCLUDED`, `NOT_STARTED`, `NOT_APPROVED`, `NO_APPROVALS_FILE`); a need on a framed parent adds a `FRAMED_PARENT` blocker that says which of its children are still open, or what else holds it |
+| `next` | What would be offered, by priority then order; an issue ordered `after` an unfinished one comes after the rest of its priority (`--prefix`, `--limit`, `--agent`, `--priority`, `--type`; tasks and bugs (and reviews) unless `--type` is given). `--claim` claims the top one. `--take-stale` also takes over expired claims. `--frame` offers `idea`/`planned` issues with a frame approval instead. `--explain ID` says why an issue isn't offered and names the approval cause (`FRAME_ONLY`, `EXPIRED`, `EXCLUDED`, `NOT_STARTED`, `NOT_APPROVED`, `NO_APPROVALS_FILE`); a need on a framed parent adds a `FRAMED_PARENT` blocker that says which of its children are still open, or what else holds it |
 | `claim <ID> [--take] [--lease 2d]` | Claim one issue. `--take` takes over a claim whose lease expired, and returns the previous handoff. `--lease` gives this claim its own lease length (1m to 30d, for example for a decision that needs meetings); renewals keep that length. `next --claim` takes `--lease` too |
 | `heartbeat [<ID>]` | Renews your live leases. Any `ait` call by you renews them too, at most once a minute. An expired lease is not revived: claim the issue again |
 | `verify <ID> --gen N` | Succeeds only if you still hold generation N |
@@ -131,8 +131,11 @@ it. A `dropped` prerequisite keeps blocking.
 without making B wait. `next` offers A ahead of B while A is free; once A is
 claimed, in progress or in review, B is offered to the next free worker. An
 issue with an unfinished `after` issue (not `done`, `released` or `dropped`)
-goes behind every issue without one, whatever its priority, and the fewer
+goes behind every issue of the same priority without one, and the fewer
 earlier issues it has left (following `after` links), the sooner it comes.
+Priority still wins: a P1 issue waiting on an `after` comes before free P2
+work, and a later issue with a higher priority than its earlier issue is
+offered first (give a chain one priority to keep its order).
 `show` lists these links as `after` / `before`, and `next --explain` lists
 them separately from the blockers. Use `needs` when B really builds on A
 (its code, schema or decision must exist first); use `after` when the order
