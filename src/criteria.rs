@@ -7,6 +7,7 @@ use crate::db::{self, Env};
 use crate::error::{AitError, Result};
 use crate::issues;
 use crate::output::{Output, line, s};
+use crate::roadmap;
 use crate::time::iso_opt;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -169,7 +170,7 @@ pub fn cmd_criteria(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     }
     let force = a.flag("force");
     let want = a.opt_i64("gen")?;
-    let (id, rows) = db::write(c, |c| {
+    let (id, rows, rolled) = db::write(c, |c| {
         let id = issues::resolve(c, input)?;
         claims::guard_write(c, env, &id, force, want)?;
         let state = issues::state_of(c, &id)?;
@@ -230,8 +231,26 @@ pub fn cmd_criteria(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
             params![id, env.now],
         )?;
         db::event(c, env, Some(&id), "criteria", details)?;
-        Ok((id.clone(), list(c, &id)?))
+        // The last criterion of a framed parent whose children are finished
+        // was what held it open: close it now.
+        let rolled = if (check.is_some() || remove.is_some()) && roadmap::is_framed(c, &id)? {
+            roadmap::settle_from(c, env, &id)?
+        } else {
+            Vec::new()
+        };
+        Ok((id.clone(), list(c, &id)?, rolled))
     })?;
-    let text = render(&id, &rows);
-    Ok(Output::new(json!({"id": id, "criteria": rows}), text))
+    let mut text = render(&id, &rows);
+    for r in &rolled {
+        let _ = write!(
+            text,
+            "\n{} moved to {} (all children)",
+            s(r, "id"),
+            s(r, "to")
+        );
+    }
+    Ok(Output::new(
+        json!({"id": id, "criteria": rows, "rollup": rolled}),
+        text,
+    ))
 }

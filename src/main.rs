@@ -173,7 +173,7 @@ fn run(raw: Vec<String>) -> Result<Output> {
 
 /// What this build supports beyond the API contract's base, so a client can
 /// switch to a newer call only when the tracker has it (`ait version`).
-pub const FEATURES: &[&str] = &["overview", "head", "group-auto", "update"];
+pub const FEATURES: &[&str] = &["overview", "head", "group-auto", "update", "framed-rollup"];
 
 /// Runs one command. Also used by the dashboard, so its writes pass the
 /// same checks as the command line. Every answer that is a JSON object
@@ -211,6 +211,7 @@ fn dispatch_inner(cmd: &str, c: &rusqlite::Connection, env: &db::Env, a: &Args) 
         "roadmap" => roadmap::cmd_roadmap(c, env, a),
         "stats" => stats::cmd_stats(c, env, a),
         "ship" => roadmap::cmd_ship(c, env, a),
+        "repair" => roadmap::cmd_repair(c, env, a),
         "claim" => claims::cmd_claim(c, env, a),
         "release" => claims::cmd_release(c, env, a),
         "done" => claims::cmd_done(c, env, a),
