@@ -190,6 +190,10 @@ its output.
   `Issue-ID: <ID>` line per issue.
 - It reports `DONE_NOT_MERGED` for a done issue with no merge that is not in
   `git_baseline`, and `MERGED_NOT_DONE` for a merged issue that is still open.
+- A task framed into child issues has no merge of its own: it passes when
+  every child that is not dropped is finished and merged (or framed and
+  passing the same way), whether the rollup closed it or someone did by
+  hand. `ait ship` applies the same rule.
 
 Example merge:
 

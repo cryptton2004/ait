@@ -223,3 +223,122 @@ fn repair_closes_parents_left_stuck_before_the_fix() {
     let v = t.ok(None, &["repair"]);
     assert_eq!(v["changes"].as_array().unwrap().len(), 0, "{v}");
 }
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let o = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+fn merge(repo: &std::path::Path, branch: &str, id: &str) {
+    git(repo, &["checkout", "-q", "-b", branch]);
+    git(repo, &["commit", "-q", "--allow-empty", "-m", "work"]);
+    git(repo, &["checkout", "-q", "main"]);
+    let msg = format!("Issue-ID: {id}");
+    git(
+        repo,
+        &["merge", "-q", "--no-ff", branch, "-m", "merge", "-m", &msg],
+    );
+}
+
+fn codes(v: &Value) -> Vec<(String, String)> {
+    v["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["code"].as_str().unwrap_or("").to_string(),
+                p["issue"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
+/// A framed parent has no merge of its own: `check --git` and `ship`
+/// accept it when every child is finished with its own merge, whether the
+/// rollup closed it or someone closed it by hand.
+#[test]
+fn check_git_accepts_a_framed_parent_closed_through_its_children() {
+    let t = framed("framed-git");
+    let repo = t.path("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    let cfg = t.write("s.cfg", "repo = repo\nbackup_keep = 0\n");
+    let run = |args: &[&str]| {
+        let mut c = t.cmd(None, &[]);
+        c.arg("--config").arg(&cfg).args(args);
+        t.exec(c)
+    };
+    let kids = ["CORE-1-01", "CORE-1-02", "CORE-1-03"];
+    for (i, kid) in kids.iter().enumerate() {
+        finish(&t, "a1", kid);
+        merge(&repo, &format!("b{i}"), kid);
+    }
+    assert_eq!(state(&t, "CORE-1-00"), "done");
+    let o = run(&["check", "--git"]);
+    assert_eq!(o.code, 0, "automatic close: {}", o.stdout);
+
+    // Closed by hand (claim + done), as before the fix: still accepted.
+    t.ok(
+        None,
+        &["state", "CORE-1-00", "planned", "--reason", "x", "--force"],
+    );
+    let c = t.ok(Some("a2"), &["claim", "CORE-1-00"]);
+    let g = c["claim"]["generation"].as_i64().unwrap().to_string();
+    t.ok(
+        Some("a2"),
+        &["done", "CORE-1-00", "--summary", "by hand", "--gen", &g],
+    );
+    let o = run(&["check", "--git"]);
+    assert_eq!(o.code, 0, "manual close: {}", o.stdout);
+
+    // Shipping the parent passes the merge gate through its children.
+    let o = run(&["ship", "CORE-1-00"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(state(&t, "CORE-1-00"), "released");
+}
+
+#[test]
+fn check_git_still_flags_a_framed_parent_whose_child_is_unmerged() {
+    let t = framed("framed-git-unmerged");
+    let repo = t.path("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    let cfg = t.write("s.cfg", "repo = repo\nbackup_keep = 0\n");
+    for kid in ["CORE-1-01", "CORE-1-02", "CORE-1-03"] {
+        finish(&t, "a1", kid);
+    }
+    merge(&repo, "b0", "CORE-1-01");
+    merge(&repo, "b1", "CORE-1-02");
+    let mut c = t.cmd(None, &[]);
+    c.arg("--config").arg(&cfg).args(["check", "--git"]);
+    let o = t.exec(c);
+    assert_ne!(o.code, 0, "{}", o.stdout);
+    let got = codes(&o.json);
+    assert!(
+        got.contains(&("DONE_NOT_MERGED".to_string(), "CORE-1-03".to_string())),
+        "{got:?}"
+    );
+    assert!(
+        got.contains(&("DONE_NOT_MERGED".to_string(), "CORE-1-00".to_string())),
+        "{got:?}"
+    );
+}

@@ -305,6 +305,12 @@ pub fn cmd_ship(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
                     .map_err(|e| AitError::new("GIT", e))?;
                 let mut base_problems = Vec::new();
                 let baseline = check::load_baseline(env, repo, &mut base_problems)?;
+                // A framed parent's work landed in its children's merges.
+                let framed = db::read(c, |c| {
+                    check::covered_by_children(c, &|u: &str| {
+                        merged.contains_key(u) || baseline.contains(u)
+                    })
+                })?;
                 let remote = format!("refs/remotes/origin/{}", env.cfg.main_branch);
                 let has_remote = git_ok(repo, &["rev-parse", "--verify", "--quiet", &remote]);
                 if !has_remote {
@@ -326,7 +332,7 @@ pub fn cmd_ship(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
                                 ));
                             }
                         }
-                        None if baseline.contains(id.as_str()) => {}
+                        None if baseline.contains(id.as_str()) || framed.contains(*id) => {}
                         None => problems.push(format!(
                             "{id} has no merge on {} with `{}: {id}`",
                             env.cfg.main_branch, env.cfg.trailer

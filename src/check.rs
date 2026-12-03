@@ -155,6 +155,71 @@ pub fn git_merged(
     Ok(merged)
 }
 
+/// Finished tasks and bugs whose work landed through their children (a
+/// framed parent): every non-review, non-dropped child is finished, and
+/// each child task or bug has its own merge (`has_merge`, given an
+/// uppercase id) or is itself covered this way. At least one such child is
+/// needed. These need no merge of their own.
+pub fn covered_by_children(
+    c: &Connection,
+    has_merge: &dyn Fn(&str) -> bool,
+) -> Result<HashSet<String>> {
+    let rows = strings(c, "SELECT id, parent, type, state FROM issues")?;
+    let mut info: HashMap<String, (String, String)> = HashMap::new();
+    let mut kids: HashMap<String, Vec<String>> = HashMap::new();
+    for r in rows {
+        let (Some(id), kind, state) = (r[0].clone(), r[2].clone(), r[3].clone()) else {
+            continue;
+        };
+        let (kind, state) = (kind.unwrap_or_default(), state.unwrap_or_default());
+        if kind != "review"
+            && state != "dropped"
+            && let Some(p) = r[1].clone()
+        {
+            kids.entry(p).or_default().push(id.clone());
+        }
+        info.insert(id, (kind, state));
+    }
+    fn covered(
+        id: &str,
+        info: &HashMap<String, (String, String)>,
+        kids: &HashMap<String, Vec<String>>,
+        has_merge: &dyn Fn(&str) -> bool,
+        memo: &mut HashMap<String, bool>,
+    ) -> bool {
+        if let Some(v) = memo.get(id) {
+            return *v;
+        }
+        // Guards against parent loops: an id being worked out is not covered.
+        memo.insert(id.to_string(), false);
+        let v = kids.get(id).is_some_and(|list| {
+            !list.is_empty()
+                && list.iter().all(|k| {
+                    let Some((kind, state)) = info.get(k) else {
+                        return false;
+                    };
+                    FINISHED.contains(&state.as_str())
+                        && (!(kind == "task" || kind == "bug")
+                            || has_merge(&k.to_ascii_uppercase())
+                            || covered(k, info, kids, has_merge, memo))
+                })
+        });
+        memo.insert(id.to_string(), v);
+        v
+    }
+    let mut memo = HashMap::new();
+    let mut out = HashSet::new();
+    for (id, (kind, state)) in &info {
+        if (kind == "task" || kind == "bug")
+            && FINISHED.contains(&state.as_str())
+            && covered(id, &info, &kids, has_merge, &mut memo)
+        {
+            out.insert(id.clone());
+        }
+    }
+    Ok(out)
+}
+
 fn repo_for(env: &Env, explicit: Option<&str>) -> Result<PathBuf> {
     if let Some(r) = explicit {
         return Ok(PathBuf::from(r));
@@ -474,12 +539,14 @@ fn git_checks(c: &Connection, env: &Env, repo: Option<&Path>, p: &mut Vec<Value>
     .into_iter()
     .filter_map(|r| Some((r[0].clone()?, r[1].clone().unwrap_or_default())))
     .collect();
+    let framed = covered_by_children(c, &|u: &str| merged.contains_key(u) || baseline.contains(u))?;
     let mut ids: Vec<&String> = states.keys().collect();
     ids.sort();
     for id in ids {
         let state = &states[id];
         let up = id.to_ascii_uppercase();
-        let is_merged = merged.contains_key(&up) || baseline.contains(&up);
+        let is_merged =
+            merged.contains_key(&up) || baseline.contains(&up) || framed.contains(id.as_str());
         if FINISHED.contains(&state.as_str()) && !is_merged {
             p.push(problem(
                 "DONE_NOT_MERGED",
