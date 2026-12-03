@@ -85,7 +85,7 @@ Every command accepts `--json` (machine output), `--as <session>`,
 | `edit <ID>` | Change any field `add` takes. `--version N` refuses the change if someone else changed the issue first. A claimed issue can only be edited by its claimant (`--gen N`), or with `--force` |
 | `state <ID> <state> [--reason r]` | `idea`, `planned`, `ready`, `blocked`, `decision`, `dropped`, `in_review`. `blocked`, `decision` and `dropped` need a reason. `in_review` submits the work for review (all acceptance criteria checked, gives the claim back). `dropped` also gives the claim back; `blocked` and `decision` keep it, because the holder is expected to come back. When a claim is freed, the answer says whose it was: `"released": {"session", "generation"}` (otherwise `null`), and a `release` event records why. Use `done` to close an issue and `ship` to release it. Finished work is reopened with `ait reopen` (here only with `--force`); a claimed issue only changes by its claimant or with `--force` |
 | `move <ID> --before/--after ID \| --top \| --bottom` | Change the order (the order is what `next` follows) |
-| `link <ID> needs\|blocked-by\|relates\|discovered-from <ID> [--until state]` / `unlink …` | Links. `needs` (alias `blocked-by`) keeps the issue waiting until the other one is done, or reaches the `--until` state (`planned`, `ready`, `in_review`, `done`, `released`). Cycles are refused |
+| `link <ID> needs\|blocked-by\|after\|relates\|discovered-from <ID> [--until state]` / `unlink …` | Links. `needs` (alias `blocked-by`) keeps the issue waiting until the other one is done, or reaches the `--until` state (`planned`, `ready`, `in_review`, `done`, `released`). `after` only sets order and never blocks: see **Order** below. Cycles are refused |
 | `criteria <ID>` | Acceptance criteria. No option lists them; `--add "text"` (one per line), `--check N [--evidence "test name, commit or link"]`, `--uncheck N`, `--remove N`. Same claim rules as `edit` |
 | `delete <ID> [--force]` | Deletes an issue. Refused if it is claimed or other issues need it, unless `--force`. The id is retired and never reused |
 | `show <ID> [--notes N]` | Issue, links, claim, readiness with reasons, latest handoff, recent notes |
@@ -93,7 +93,7 @@ Every command accepts `--json` (machine output), `--as <session>`,
 | `repair [--dry-run]` | One pass of the rollup over every parent: closes framed parents and containers whose children all finished before the rollup covered them (for example a task left `planned` after all its child issues were done). `--dry-run` lists what would move. Safe to run again: it changes nothing once every parent matches its children |
 | `ship <ID> [--ref r] [--force]` | Release a release, milestone or feature: every member must be done or dropped, and every done task merged into `main` (with the `Issue-ID` trailer, or in `git_baseline`) and, when `origin/main` exists, pushed. Marks the container and its done members `released`. `--force` skips the git checks |
 | `roadmap [--all]` | Releases, milestones and features, each with done/total, percent, in progress, the next offered member, open decisions and blocked members. A container's members are its children (`parent`) and everything whose `release` is it, recursively |
-| `next` | What would be offered, by priority then order (`--prefix`, `--limit`, `--agent`, `--priority`, `--type`; tasks and bugs (and reviews) unless `--type` is given). `--claim` claims the top one. `--take-stale` also takes over expired claims. `--frame` offers `idea`/`planned` issues with a frame approval instead. `--explain ID` says why an issue isn't offered and names the approval cause (`FRAME_ONLY`, `EXPIRED`, `EXCLUDED`, `NOT_STARTED`, `NOT_APPROVED`, `NO_APPROVALS_FILE`); a need on a framed parent adds a `FRAMED_PARENT` blocker that says which of its children are still open, or what else holds it |
+| `next` | What would be offered, by priority then order; an issue ordered `after` an unfinished one comes after the rest of its priority (`--prefix`, `--limit`, `--agent`, `--priority`, `--type`; tasks and bugs (and reviews) unless `--type` is given). `--claim` claims the top one. `--take-stale` also takes over expired claims. `--frame` offers `idea`/`planned` issues with a frame approval instead. `--explain ID` says why an issue isn't offered and names the approval cause (`FRAME_ONLY`, `EXPIRED`, `EXCLUDED`, `NOT_STARTED`, `NOT_APPROVED`, `NO_APPROVALS_FILE`); a need on a framed parent adds a `FRAMED_PARENT` blocker that says which of its children are still open, or what else holds it |
 | `claim <ID> [--take] [--lease 2d]` | Claim one issue. `--take` takes over a claim whose lease expired, and returns the previous handoff. `--lease` gives this claim its own lease length (1m to 30d, for example for a decision that needs meetings); renewals keep that length. `next --claim` takes `--lease` too |
 | `heartbeat [<ID>]` | Renews your live leases. Any `ait` call by you renews them too, at most once a minute. An expired lease is not revived: claim the issue again |
 | `verify <ID> --gen N` | Succeeds only if you still hold generation N |
@@ -126,6 +126,21 @@ whose parent is in review) in state `ready`, every `needs` issue has reached
 its target state (`done` by default), a build approval covers it (if
 approvals are used), its WIP limits have room, and nobody holds a claim on
 it. A `dropped` prerequisite keeps blocking.
+
+**Order (`after`) versus `needs`:** `ait link B after A` says "do A before B"
+without making B wait. `next` offers A ahead of B while A is free; once A is
+claimed, in progress or in review, B is offered to the next free worker. An
+issue with an unfinished `after` issue (not `done`, `released` or `dropped`)
+goes behind every issue of the same priority without one, and the fewer
+earlier issues it has left (following `after` links), the sooner it comes.
+Priority still wins: a P1 issue waiting on an `after` comes before free P2
+work, and a later issue with a higher priority than its earlier issue is
+offered first (give a chain one priority to keep its order).
+`show` lists these links as `after` / `before`, and `next --explain` lists
+them separately from the blockers. Use `needs` when B really builds on A
+(its code, schema or decision must exist first); use `after` when the order
+is only a preference, such as the steps of a pack or feature that could be
+built side by side. A chain of `needs` lets one worker at a time through it.
 
 **Flow:** the board columns are, left to right, backlog (idea, planned),
 ready, waiting (blocked, decision, or unmet needs), in progress (claimed),
@@ -171,7 +186,7 @@ labels and criteria). Load it into a scratch database and open the dashboard:
 `title` (required), `id` or `legacy`, `type` (or `kind`), `body`, `state`
 (default `ready`), `reason`, `parent`, `release`, `needs` and `relates`
 (lists), `labels` (list, appended to the body), `size`, `spec`, `order`,
-`priority` (default P2), `agent`, `effort`, `reviewer`, `done_summary`,
+`after` (list: issues it is ordered after), `priority` (default P2), `agent`, `effort`, `reviewer`, `done_summary`,
 `source` (appended to the body), `criteria` (list of acceptance criteria),
 `due` (`YYYY-MM-DD`, the expected date, mainly for releases). `parent`, `release`, `needs` and `relates`
 may name an id or any record's `legacy` value. A record's id is its `id`, else
@@ -186,6 +201,7 @@ optional; an older file still imports unchanged):
 |---|---|
 | `criteria` | new: list of acceptance criteria. Finished issues get them checked |
 | `due` | new: expected date `YYYY-MM-DD` |
+| `after` | new: list of issues this one is ordered after (order only, never blocks) |
 | `labels` | valid lowercase labels (a-z, 0-9, `-`, `_`) now also become real labels for filtering; the body still keeps a "Labels:" line |
 | `state` | also accepts `in_review` and `released` |
 | `type` | also accepts `review` (give it a `parent`: the issue it reviews) and `bug` (a task marked as a bug; default prefix `BUG`) |

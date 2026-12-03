@@ -206,6 +206,7 @@ pub fn cmd_brief(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     let mut links = String::new();
     md_refs(&mut links, "needs", &l["needs"]);
     md_refs(&mut links, "needed by", &l["needed_by"]);
+    md_refs(&mut links, "after (order only)", &l["after"]);
     md_refs(&mut links, "relates to", &l["relates"]);
     md_refs(&mut links, "discovered from", &l["discovered_from"]);
     if !links.is_empty() {

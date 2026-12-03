@@ -135,7 +135,7 @@ explains the workflow; `ait help` lists every option.
 | `list` | `{"count", "issues": [issue + claim]}` |
 | `next` | `{"mode": "build"\|"frame", "issues": [issue]}` |
 | `next --claim`, `claim` | `{"issue", "claim", "branch", "latest_handoff", "renewed", "taken_from"}` |
-| `next --explain ID` | `{"id", "ready", "blockers": [...], "frame_approval"}` |
+| `next --explain ID` | `{"id", "ready", "blockers": [...], "after": [{"id", "state", "title", "claimed"}], "frame_approval"}` (`after` lists the unfinished issues it is ordered after; they never block) |
 | `heartbeat` | `{"session", "claims": [claim]}` |
 | `verify` | `{"ok", "claim"}` |
 | `release` | `{"released": id}`; with `--closed`: `{"released": [{"id", "state", "session", "generation"}]}` |
@@ -156,6 +156,8 @@ explains the workflow; `ait help` lists every option.
 | `remote add` | `{"client", "token"}` (the token is shown only here) |
 | `remote list` | `{"clients": [{"name", "created", "revoked", "active"}]}` |
 | `remote revoke` | `{"client", "revoked": true}` |
+
+**Links** (in `show`): `needs`, `needed_by`, `after` (the issues this one is ordered after, in any state), `before` (issues ordered after this one), `relates`, `discovered_from`, `discovered`, `parent`, `children`; each entry is `{"id", "title", "state"}` (`needs` entries add `until`).
 
 **Blocker** (in `show`, `next --explain`): `{"code", "message", "ids"?}` with
 codes such as `STATE`, `TYPE`, `NEEDS`, `REVIEW_WAITS`, `WIP_LIMIT`,
