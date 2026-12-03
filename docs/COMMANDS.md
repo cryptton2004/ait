@@ -90,9 +90,10 @@ Every command accepts `--json` (machine output), `--as <session>`,
 | `delete <ID> [--force]` | Deletes an issue. Refused if it is claimed or other issues need it, unless `--force`. The id is retired and never reused |
 | `show <ID> [--notes N]` | Issue, links, claim, readiness with reasons, latest handoff, recent notes |
 | `list` | `--state a,b`, `--prefix P`, `--ready`, `--claimed`, `--stale`, `--all` (include done and dropped), `--limit N`, `--type`, `--priority P0,P1`, `--agent tier`, `--parent ID`, `--release ID`, `--tree` (indented by parent) |
+| `repair [--dry-run]` | One pass of the rollup over every parent: closes framed parents and containers whose children all finished before the rollup covered them (for example a task left `planned` after all its child issues were done). `--dry-run` lists what would move. Safe to run again: it changes nothing once every parent matches its children |
 | `ship <ID> [--ref r] [--force]` | Release a release, milestone or feature: every member must be done or dropped, and every done task merged into `main` (with the `Issue-ID` trailer, or in `git_baseline`) and, when `origin/main` exists, pushed. Marks the container and its done members `released`. `--force` skips the git checks |
 | `roadmap [--all]` | Releases, milestones and features, each with done/total, percent, in progress, the next offered member, open decisions and blocked members. A container's members are its children (`parent`) and everything whose `release` is it, recursively |
-| `next` | What would be offered, by priority then order (`--prefix`, `--limit`, `--agent`, `--priority`, `--type`; tasks and bugs (and reviews) unless `--type` is given). `--claim` claims the top one. `--take-stale` also takes over expired claims. `--frame` offers `idea`/`planned` issues with a frame approval instead. `--explain ID` says why an issue isn't offered and names the approval cause (`FRAME_ONLY`, `EXPIRED`, `EXCLUDED`, `NOT_STARTED`, `NOT_APPROVED`, `NO_APPROVALS_FILE`) |
+| `next` | What would be offered, by priority then order (`--prefix`, `--limit`, `--agent`, `--priority`, `--type`; tasks and bugs (and reviews) unless `--type` is given). `--claim` claims the top one. `--take-stale` also takes over expired claims. `--frame` offers `idea`/`planned` issues with a frame approval instead. `--explain ID` says why an issue isn't offered and names the approval cause (`FRAME_ONLY`, `EXPIRED`, `EXCLUDED`, `NOT_STARTED`, `NOT_APPROVED`, `NO_APPROVALS_FILE`); a need on a framed parent adds a `FRAMED_PARENT` blocker that says which of its children are still open, or what else holds it |
 | `claim <ID> [--take] [--lease 2d]` | Claim one issue. `--take` takes over a claim whose lease expired, and returns the previous handoff. `--lease` gives this claim its own lease length (1m to 30d, for example for a decision that needs meetings); renewals keep that length. `next --claim` takes `--lease` too |
 | `heartbeat [<ID>]` | Renews your live leases. Any `ait` call by you renews them too, at most once a minute. An expired lease is not revived: claim the issue again |
 | `verify <ID> --gen N` | Succeeds only if you still hold generation N |
@@ -109,7 +110,7 @@ Every command accepts `--json` (machine output), `--as <session>`,
 | `overview [--if-head N] [--limit N] [--notes-match "question:,answer:"]` | Everything a dashboard needs in one read-only call and one snapshot: counts per state, WIP use, the build queue (`next`), and every issue in `blocked`, `decision`, `in_review`, `ready`, `idea` and `planned` (each state capped at `--limit`, default 30) plus every claimed issue, each with its claim, criteria counts, review children, who added it and which sessions moved its state. `--notes-match` takes comma-separated note prefixes and reports, per issue, the newest note starting with each. `--if-head N` answers only `{"head": N, "unchanged": true}` while nothing changed |
 | `serve [--port N] [--read-only] [--lan [--lan-port N] [--bind addr]]` | Dashboard at `http://127.0.0.1:7777/` (see below). Stop it with Ctrl+C. `--lan` (or `lan = true`) also serves other PCs over TLS (see [LAN mode](#lan-mode-several-pcs)) |
 | `remote add <name>` / `remote list` / `remote revoke <name>` | Host only: client tokens for other PCs. `add` prints a 32-character token once (only its SHA-256 is stored); a name that already has an active token is refused (`IN_USE`) until it is revoked |
-| `check [--git] [--repo dir]` | Consistency check (ids, states, types, priorities, cycles, dangling links, duplicate legacy names). `--git` reads the repository from `repo =` (or `--repo`), not the current folder, and compares first-parent merge commits on `main` whose last paragraph carries `Issue-ID: <id>` lines: `DONE_NOT_MERGED` (done, not merged, not in `git_baseline`) and `MERGED_NOT_DONE` |
+| `check [--git] [--repo dir]` | Consistency check (ids, states, types, priorities, cycles, dangling links, duplicate legacy names). `--git` reads the repository from `repo =` (or `--repo`), not the current folder, and compares first-parent merge commits on `main` whose last paragraph carries `Issue-ID: <id>` lines: `DONE_NOT_MERGED` (done, not merged, not in `git_baseline`) and `MERGED_NOT_DONE`. A finished framed parent needs no merge of its own when every non-dropped child is finished and merged (or is such a parent itself); `ship` uses the same rule |
 | `backup` | Backup now. A daily backup also happens automatically |
 | `export [--out f]` / `import <f>` | Readable JSONL dump and restore (into an empty database). Import validates everything first and writes nothing if anything is wrong; `IMPORT_INVALID` lists every problem in `error.details.problems` |
 | `import --issues <f> [--prefix-for feature=EPIC,…]` | Load an inventory, one JSON issue per line (see below), into an empty database |
@@ -142,6 +143,18 @@ in review, done and released.
   when all are finished (and its own reviews and criteria are done). It goes
   back to `planned` if a child is reopened. `state` and `done` report this in
   `rollup`.
+- *Framed parents close themselves:* a task or bug in `idea` or `planned`
+  with children (framed into child issues) moves to `done` by itself when
+  its last open child is done or dropped and at least one child is done
+  (and its own reviews are done, its criteria checked and nobody holds a
+  live claim on it). Its summary lists the children, a `done` activity entry
+  with `"auto": true` records it, and every issue that `needs` it becomes
+  offerable in the same transaction. When every child is released it is
+  released too. A parent whose children are all dropped stays as it is, and
+  a `ready` (or claimed) parent is its own work and is never closed for it.
+  `next --explain` on an issue held by such a parent adds a `FRAMED_PARENT`
+  blocker naming the open children; `ait repair` closes parents left behind
+  by older versions.
 - *Release:* once everything is done and merged, `ait ship <ID>` marks it
   `released`.
 - *WIP limits:* `wip.in_progress`, `wip.in_review` and `wip.agent.<tier>` in

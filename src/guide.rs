@@ -28,6 +28,7 @@ Planning
       [--parent ID] [--release ID] [--label l] [--tree]
   roadmap [--all]            releases, milestones and features with progress
   ship <ID> [--ref r] [--force]   mark a release/epic and its done items released
+  repair [--dry-run]         close parents left behind by their finished children
 
 Claims (need AIT_SESSION or --as)
   next [--prefix P] [--limit N] [--agent tier] [--priority P0,P1] [--type t]

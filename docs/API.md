@@ -141,10 +141,11 @@ explains the workflow; `ait help` lists every option.
 | `release` | `{"released": id}`; with `--closed`: `{"released": [{"id", "state", "session", "generation"}]}` |
 | `done` | `{"issue", "rollup"}` |
 | `reopen` | `{"issue", "from", "reviews_reset": [id], "rollup", "claim", "latest_handoff", "branch"}` (`claim` and `latest_handoff` are null without `--claim`) |
-| `ship` | `{"released": [id], "ref", "warnings": [string]}` |
+| `ship` | `{"released": [id], "ref", "warnings": [string], "rollup"}` |
+| `repair` | `{"dry_run", "changes": [{"id", "from", "to", "summary"}]}` |
 | `note` | `{"note": {"id", "issue", "kind", "body", "session", "generation", "at", "at_ms"}}` |
 | `handoff` | `{"handoff"}` (saving) or `{"id", "handoff"}` (reading; `handoff` is null when there is none) |
-| `criteria` | `{"id", "criteria": [criterion]}` |
+| `criteria` | `{"id", "criteria": [criterion], "rollup"}` |
 | `board` | `{"counts", "in_progress", "ready", "stale", "attention", "done_recent", "head", "generated_at", "approvals_in_use"}` |
 | `activity` | `{"head", "events": [event]}` |
 | `overview` | see **Overview** below; with `--if-head N` and no change since, only `{"head": N, "unchanged": true}` |
@@ -417,3 +418,7 @@ answer within `remote_reply_timeout_ms`; the command may have run),
   `/api/update`, `/api/update/upload`, `/api/update/status`; `api` and `exe`
   in `ait version`; `exe`, `updating` and `pid` in `/api/version`; error
   codes `UPDATE_REFUSED`, `OFFLINE`, `UPDATING`.
+  Then (2026-12-03, additive): framed parents roll up (feature
+  `framed-rollup`): `rollup` on `ship` and `criteria`, `ait repair`, the
+  `FRAMED_PARENT` blocker in `next --explain`, and automatic `ship` events
+  (`details.auto = true`) on a framed parent released with its children.

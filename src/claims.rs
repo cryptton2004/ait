@@ -190,6 +190,19 @@ pub fn blockers(c: &Connection, env: &Env, ap: &Approvals, id: &str) -> Result<V
             "message": format!("needs {} first", desc.join(", ")),
             "ids": ids,
         }));
+        // A need on a framed parent is really a wait on its children.
+        for (dst, _, _) in &open {
+            if !crate::roadmap::is_framed(c, dst)? {
+                continue;
+            }
+            let msg = match crate::roadmap::framed_hold(c, env, dst)? {
+                Some(why) => format!("{dst} is a framed parent: {why}"),
+                None => format!(
+                    "{dst} is a framed parent whose children are all finished but it was not closed; run `ait repair` (or close it with `ait done {dst} --force`)"
+                ),
+            };
+            out.push(json!({"code": "FRAMED_PARENT", "message": msg, "id": dst}));
+        }
     }
     if let Some(w) = wip_block(c, env, id)? {
         out.push(json!({"code": "WIP_LIMIT", "message": w}));

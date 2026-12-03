@@ -305,6 +305,12 @@ pub fn cmd_ship(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
                     .map_err(|e| AitError::new("GIT", e))?;
                 let mut base_problems = Vec::new();
                 let baseline = check::load_baseline(env, repo, &mut base_problems)?;
+                // A framed parent's work landed in its children's merges.
+                let framed = db::read(c, |c| {
+                    check::covered_by_children(c, &|u: &str| {
+                        merged.contains_key(u) || baseline.contains(u)
+                    })
+                })?;
                 let remote = format!("refs/remotes/origin/{}", env.cfg.main_branch);
                 let has_remote = git_ok(repo, &["rev-parse", "--verify", "--quiet", &remote]);
                 if !has_remote {
@@ -326,7 +332,7 @@ pub fn cmd_ship(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
                                 ));
                             }
                         }
-                        None if baseline.contains(id.as_str()) => {}
+                        None if baseline.contains(id.as_str()) || framed.contains(*id) => {}
                         None => problems.push(format!(
                             "{id} has no merge on {} with `{}: {id}`",
                             env.cfg.main_branch, env.cfg.trailer
@@ -373,14 +379,29 @@ pub fn cmd_ship(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
             "ship",
             json!({"released": ids, "ref": reference, "forced": force, "warnings": warnings}),
         )?;
-        Ok(ids)
+        // Parents outside the shipped set (a framed task whose children
+        // were shipped one by one) follow their children.
+        let mut rolled = Vec::new();
+        for i in &ids {
+            rolled.extend(auto_rollup(c, env, i)?);
+        }
+        Ok((ids, rolled))
     })?;
+    let (shipped, rolled) = shipped;
     let mut text = format!("released {} issue(s): {}", shipped.len(), shipped.join(" "));
+    for r in &rolled {
+        let _ = write!(
+            text,
+            "\n{} moved to {} (all children)",
+            s(r, "id"),
+            s(r, "to")
+        );
+    }
     for w in &warnings {
         let _ = write!(text, "\nnote: {w}");
     }
     Ok(Output::new(
-        json!({"released": shipped, "ref": reference, "warnings": warnings}),
+        json!({"released": shipped, "ref": reference, "warnings": warnings, "rollup": rolled}),
         text,
     ))
 }
@@ -413,69 +434,229 @@ fn auto_moved(c: &Connection, id: &str) -> Result<bool> {
         .is_some_and(|v| v["auto"] == true))
 }
 
-/// After `id` changed state, moves its container ancestors (feature,
-/// milestone, release via `parent`) along: to in_review once every child
-/// (reviews aside) is in review or finished, to done once every child is
-/// finished, its own reviews are done and its criteria are checked. A
-/// container this rollup moved to in_review goes back to planned when a
-/// child is reopened. Returns the changes made.
-pub fn auto_rollup(c: &Connection, env: &Env, id: &str) -> Result<Vec<Value>> {
-    let mut changes = Vec::new();
-    let mut cur = parent_of(c, id)?;
-    while let Some(p) = cur {
-        let (kind, state): (String, String) =
-            c.query_row("SELECT type, state FROM issues WHERE id = ?1", [&p], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
-        if !CONTAINERS.contains(&kind.as_str()) || state == "dropped" {
-            break;
-        }
-        let mut st = c.prepare(
-            "SELECT state FROM issues WHERE parent = ?1 AND type <> 'review' AND state <> 'dropped'",
-        )?;
-        let kids: Vec<String> = st
-            .query_map([&p], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        if kids.is_empty() {
-            break;
-        }
-        let finished = |s: &String| issues::FINISHED.contains(&s.as_str());
-        let all_finished = kids.iter().all(finished);
-        let all_reviewing = kids.iter().all(|s| finished(s) || s == "in_review");
-        let (_, open_reviews) = claims::open_reviews(c, &p)?;
-        let criteria_open = !crate::criteria::open(c, &p)?.is_empty();
-        let to = if all_finished && open_reviews.is_empty() && !criteria_open {
-            (!issues::FINISHED.contains(&state.as_str())).then_some("done")
-        } else if all_reviewing {
-            (state != "in_review" && !issues::FINISHED.contains(&state.as_str()))
-                .then_some("in_review")
-        } else if state == "in_review" && auto_moved(c, &p)? {
-            Some("planned")
+/// States in which a task or bug with children counts as a *framed parent*:
+/// it was written up and split into child issues instead of being built
+/// itself, so its children's work is its work.
+pub const FRAMED_STATES: &[&str] = &["idea", "planned"];
+
+/// A move the rollup would make on a parent, and why.
+#[derive(Debug, Clone)]
+pub struct Move {
+    pub id: String,
+    pub from: String,
+    pub to: &'static str,
+    /// Summary written on `done` / `released`.
+    pub summary: Option<String>,
+}
+
+/// Non-review children of `p` with their states, in order.
+fn children(c: &Connection, p: &str) -> Result<Vec<(String, String)>> {
+    let mut st = c.prepare(
+        "SELECT id, state FROM issues WHERE parent = ?1 AND type <> 'review' ORDER BY ord, id",
+    )?;
+    let rows = st
+        .query_map([p], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+fn kids_text(kids: &[(String, String)]) -> String {
+    kids.iter()
+        .map(|(i, st)| format!("{i} {st}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether `p` holds a live claim (someone is working on it itself).
+fn live_claim(c: &Connection, env: &Env, p: &str) -> Result<bool> {
+    Ok(claims::claim_row(c, p)?.is_some_and(|r| r.live(env.now)))
+}
+
+/// What a framed parent is still waiting for, given its children: `None`
+/// when everything it waits for is finished (and nothing else holds it).
+pub fn framed_hold(c: &Connection, env: &Env, p: &str) -> Result<Option<String>> {
+    let kids = children(c, p)?;
+    let live: Vec<&(String, String)> = kids.iter().filter(|(_, s)| s != "dropped").collect();
+    if live.is_empty() {
+        return Ok(Some(if kids.is_empty() {
+            "it has no children".to_string()
         } else {
-            None
-        };
-        let Some(to) = to else {
-            break;
-        };
-        if to == "done" {
-            let summary = format!("all {} children finished (automatic rollup)", kids.len());
+            "all its children are dropped, so it does not close by itself".to_string()
+        }));
+    }
+    let open: Vec<String> = live
+        .iter()
+        .filter(|(_, s)| !issues::FINISHED.contains(&s.as_str()))
+        .map(|(i, s)| format!("{i} ({s})"))
+        .collect();
+    if !open.is_empty() {
+        let finished = live.len() - open.len();
+        return Ok(Some(format!(
+            "it closes by itself when its children finish: {finished}/{} finished, waiting on {}",
+            live.len(),
+            open.join(", ")
+        )));
+    }
+    let (_, reviews) = claims::open_reviews(c, p)?;
+    if !reviews.is_empty() {
+        return Ok(Some(format!(
+            "its children are finished but its own reviews are open: {}",
+            reviews.join(", ")
+        )));
+    }
+    let crit = crate::criteria::open(c, p)?;
+    if !crit.is_empty() {
+        let ns: Vec<String> = crit.iter().map(|n| format!("#{n}")).collect();
+        return Ok(Some(format!(
+            "its children are finished but its acceptance criteria {} are unchecked",
+            ns.join(", ")
+        )));
+    }
+    if live_claim(c, env, p)? {
+        return Ok(Some(
+            "its children are finished but it is claimed; its claimant closes it".to_string(),
+        ));
+    }
+    Ok(None)
+}
+
+/// Whether `p` is a framed parent: a task or bug in idea/planned with at
+/// least one non-review child.
+pub fn is_framed(c: &Connection, p: &str) -> Result<bool> {
+    use rusqlite::OptionalExtension;
+    let row: Option<(String, String)> = c
+        .query_row("SELECT type, state FROM issues WHERE id = ?1", [p], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    let Some((kind, state)) = row else {
+        return Ok(false);
+    };
+    Ok(issues::WORK_TYPES.contains(&kind.as_str())
+        && FRAMED_STATES.contains(&state.as_str())
+        && !children(c, p)?.is_empty())
+}
+
+/// The move the rollup makes on parent `p` now, if any (read only).
+pub fn decide(c: &Connection, env: &Env, p: &str) -> Result<Option<Move>> {
+    let (kind, state): (String, String) =
+        c.query_row("SELECT type, state FROM issues WHERE id = ?1", [p], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let all = children(c, p)?;
+    let kids: Vec<&String> = all
+        .iter()
+        .filter(|(_, s)| s != "dropped")
+        .map(|(_, s)| s)
+        .collect();
+    if kids.is_empty() || state == "dropped" {
+        return Ok(None);
+    }
+    let finished = |s: &&String| issues::FINISHED.contains(&s.as_str());
+    let all_finished = kids.iter().all(finished);
+    let mv = |to: &'static str, summary: Option<String>| {
+        Some(Move {
+            id: p.to_string(),
+            from: state.clone(),
+            to,
+            summary,
+        })
+    };
+    if CONTAINERS.contains(&kind.as_str()) {
+        let all_reviewing = kids.iter().all(|s| finished(s) || *s == "in_review");
+        let (_, open_reviews) = claims::open_reviews(c, p)?;
+        let criteria_open = !crate::criteria::open(c, p)?.is_empty();
+        return Ok(
+            if all_finished && open_reviews.is_empty() && !criteria_open {
+                if issues::FINISHED.contains(&state.as_str()) {
+                    None
+                } else {
+                    mv(
+                        "done",
+                        Some(format!(
+                            "all {} children finished (automatic rollup)",
+                            kids.len()
+                        )),
+                    )
+                }
+            } else if all_reviewing {
+                (state != "in_review" && !issues::FINISHED.contains(&state.as_str()))
+                    .then(|| mv("in_review", None))
+                    .flatten()
+            } else if state == "in_review" && auto_moved(c, p)? {
+                mv("planned", None)
+            } else {
+                None
+            },
+        );
+    }
+    if !issues::WORK_TYPES.contains(&kind.as_str()) || !all_finished {
+        return Ok(None);
+    }
+    let all_released = kids.iter().all(|s| *s == "released");
+    let framed = FRAMED_STATES.contains(&state.as_str());
+    // A framed parent this rollup closed is released with its children.
+    let release_done = state == "done" && auto_moved(c, p)?;
+    if !(framed || (all_released && release_done)) {
+        return Ok(None);
+    }
+    if framed_hold(c, env, p)?.is_some() {
+        return Ok(None);
+    }
+    let to = if all_released { "released" } else { "done" };
+    let summary = format!(
+        "all {} child issues finished (automatic close of a framed parent): {}",
+        kids.len(),
+        kids_text(&all)
+    );
+    Ok(mv(to, Some(summary)))
+}
+
+/// Applies `m`, recording an event whose details say it was automatic and
+/// which issue's change (`after`) caused it.
+fn apply(c: &Connection, env: &Env, m: &Move, after: &str) -> Result<Value> {
+    let p = &m.id;
+    match m.to {
+        "done" => {
             c.execute(
                 "UPDATE issues SET state = 'done', reason = NULL, summary = ?2, done_at = ?3,
                      version = version + 1, updated_at = ?3 WHERE id = ?1",
-                params![p, summary, env.now],
+                params![p, m.summary, env.now],
             )?;
             c.execute(
                 "UPDATE claims SET session = NULL, lease_until = NULL WHERE issue = ?1",
-                [&p],
+                [p],
             )?;
             db::event(
                 c,
                 env,
-                Some(&p),
+                Some(p),
                 "done",
-                json!({"summary": summary, "from": state, "auto": true, "after": id}),
+                json!({"summary": m.summary, "from": m.from, "auto": true, "after": after}),
             )?;
-        } else {
+        }
+        "released" => {
+            c.execute(
+                "UPDATE issues SET state = 'released', reason = NULL,
+                     summary = COALESCE(summary, ?2), released_at = ?3,
+                     done_at = COALESCE(done_at, ?3), version = version + 1, updated_at = ?3
+                 WHERE id = ?1",
+                params![p, m.summary, env.now],
+            )?;
+            c.execute(
+                "UPDATE claims SET session = NULL, lease_until = NULL WHERE issue = ?1",
+                [p],
+            )?;
+            db::event(
+                c,
+                env,
+                Some(p),
+                "ship",
+                json!({"released": [p], "ref": null, "forced": false, "warnings": [],
+                       "from": m.from, "auto": true, "after": after, "summary": m.summary}),
+            )?;
+        }
+        to => {
             c.execute(
                 "UPDATE issues SET state = ?2, reason = NULL, done_at = NULL,
                      version = version + 1, updated_at = ?3 WHERE id = ?1",
@@ -484,13 +665,111 @@ pub fn auto_rollup(c: &Connection, env: &Env, id: &str) -> Result<Vec<Value>> {
             db::event(
                 c,
                 env,
-                Some(&p),
+                Some(p),
                 "state",
-                json!({"from": state, "to": to, "auto": true, "after": id}),
+                json!({"from": m.from, "to": to, "auto": true, "after": after}),
             )?;
         }
-        changes.push(json!({"id": p, "from": state, "to": to}));
+    }
+    Ok(json!({"id": p, "from": m.from, "to": m.to, "summary": m.summary}))
+}
+
+/// Moves `start` and then its ancestors along while the rollup has a move
+/// for them. `after` is the issue whose change caused it.
+fn settle(c: &Connection, env: &Env, start: Option<String>, after: &str) -> Result<Vec<Value>> {
+    let mut changes = Vec::new();
+    let mut cur = start;
+    while let Some(p) = cur {
+        let Some(m) = decide(c, env, &p)? else {
+            break;
+        };
+        changes.push(apply(c, env, &m, after)?);
         cur = parent_of(c, &p)?;
     }
     Ok(changes)
+}
+
+/// Runs the rollup on `id` itself and then its ancestors (after a change
+/// to `id`'s own gates, such as its last criterion being checked).
+pub fn settle_from(c: &Connection, env: &Env, id: &str) -> Result<Vec<Value>> {
+    settle(c, env, Some(id.to_string()), id)
+}
+
+/// After `id` changed state, moves its parents along.
+///
+/// Containers (feature, milestone, release) go to in_review once every
+/// child (reviews aside) is in review or finished, to done once every child
+/// is finished, their own reviews are done and their criteria are checked,
+/// and back to planned from an automatic in_review when a child reopens.
+///
+/// A framed parent (a task or bug in idea/planned with children) goes to
+/// done once every child is finished (dropped children aside; at least one
+/// must be finished), its reviews are done, its criteria are checked and
+/// nobody holds a live claim on it; and to released once every such child
+/// is released. Its summary lists the children. Everything that `needs` it
+/// becomes offerable in the same transaction.
+///
+/// Returns the changes made.
+pub fn auto_rollup(c: &Connection, env: &Env, id: &str) -> Result<Vec<Value>> {
+    settle(c, env, parent_of(c, id)?, id)
+}
+
+/// `ait repair [--dry-run]`: one pass of the rollup over every parent, for
+/// parents left behind before the rollup covered them (for example a framed
+/// task whose children all finished while it stayed planned). Idempotent.
+pub fn cmd_repair(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
+    a.expect(&["dry-run"], 0)?;
+    let dry = a.flag("dry-run");
+    let parents = |c: &Connection| -> Result<Vec<String>> {
+        let mut st = c.prepare(
+            "SELECT DISTINCT p.id FROM issues i JOIN issues p ON p.id = i.parent
+             WHERE i.type <> 'review' ORDER BY p.id",
+        )?;
+        let ids = st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    };
+    let changes: Vec<Value> = if dry {
+        db::read(c, |c| {
+            let mut out = Vec::new();
+            for p in parents(c)? {
+                if let Some(m) = decide(c, env, &p)? {
+                    out.push(json!({"id": m.id, "from": m.from, "to": m.to, "summary": m.summary}));
+                }
+            }
+            Ok(out)
+        })?
+    } else {
+        db::write(c, |c| {
+            let mut out = Vec::new();
+            for p in parents(c)? {
+                out.extend(settle(c, env, Some(p.clone()), "repair")?);
+            }
+            if !out.is_empty() {
+                db::event(c, env, None, "repair", json!({"changes": out}))?;
+            }
+            Ok(out)
+        })?
+    };
+    let mut text = if changes.is_empty() {
+        "nothing to repair: every parent matches its children".to_string()
+    } else if dry {
+        format!("would move {} parent(s):", changes.len())
+    } else {
+        format!("moved {} parent(s):", changes.len())
+    };
+    for x in &changes {
+        let _ = write!(
+            text,
+            "\n  {} {} -> {}",
+            s(x, "id"),
+            s(x, "from"),
+            s(x, "to")
+        );
+    }
+    Ok(Output::new(
+        json!({"dry_run": dry, "changes": changes}),
+        text,
+    ))
 }

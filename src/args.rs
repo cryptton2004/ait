@@ -26,6 +26,7 @@ const BOOL_FLAGS: &[&str] = &[
     "read-only",
     "lan",
     "help",
+    "dry-run",
 ];
 
 /// Flags only for one command, where another command takes the same name
