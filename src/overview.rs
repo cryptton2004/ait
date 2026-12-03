@@ -195,6 +195,7 @@ pub fn overview_json(
     }
 
     let ap = claims::load_approvals(env)?;
+    let ready_split = crate::waiting::ready_split(c, env, &ap, cap)?;
     let mut next = Vec::new();
     for id in claims::ready_ids(c, env, &ap, false)?.iter().take(cap) {
         next.push(compact(&issues::get(c, id)?));
@@ -279,6 +280,7 @@ pub fn overview_json(
         "limit": limit,
         "counts": counts,
         "wip": wip,
+        "ready_split": ready_split,
         "next": next,
         "issues": list,
     }))
@@ -300,6 +302,14 @@ fn render(v: &Value) -> String {
         n("idea"),
         n("planned"),
     );
+    let _ = writeln!(out, "{}", crate::waiting::split_line(&v["ready_split"]));
+    for x in v["ready_split"]["held_back_by"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let _ = writeln!(out, "HELD BACK BY {}", crate::waiting::holder_text(x));
+    }
     if let Some(w) = v["wip"].as_object() {
         for (k, x) in w {
             let _ = writeln!(out, "wip {k}: {}/{}", x["used"], x["limit"]);

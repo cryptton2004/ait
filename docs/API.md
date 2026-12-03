@@ -28,7 +28,8 @@ Check compatibility at start-up with `GET /api/version` (HTTP) or
 `mode` is `local` or `remote`, and remote mode adds `"remote": "host:port"`).
 `features` lists optional abilities by name, so a client can use them only
 when present: `overview` (the `overview` command and `/api/overview`),
-`head` (`head` on every answer), `group-auto` (`add --group auto`).
+`head` (`head` on every answer), `group-auto` (`add --group auto`),
+`ready-split` (`ready_split` in `board` and `overview`, `next --explain --all`).
 `/api/version` on both listeners carries the same `features`.
 
 ## 2. Common shapes
@@ -136,6 +137,7 @@ explains the workflow; `ait help` lists every option.
 | `next` | `{"mode": "build"\|"frame", "issues": [issue]}` |
 | `next --claim`, `claim` | `{"issue", "claim", "branch", "latest_handoff", "renewed", "taken_from"}` |
 | `next --explain ID` | `{"id", "ready", "blockers": [...], "frame_approval"}` |
+| `next --explain --all [--prefix P]` | `{"offered": N, "not_offered": N, "issues": [{"id", "title", "offered", "reason", "blockers": [...]}]}`: every `ready` issue, best first; `reason` is `"offered"` or the blocker messages joined by `; ` |
 | `heartbeat` | `{"session", "claims": [claim]}` |
 | `verify` | `{"ok", "claim"}` |
 | `release` | `{"released": id}`; with `--closed`: `{"released": [{"id", "state", "session", "generation"}]}` |
@@ -146,7 +148,7 @@ explains the workflow; `ait help` lists every option.
 | `note` | `{"note": {"id", "issue", "kind", "body", "session", "generation", "at", "at_ms"}}` |
 | `handoff` | `{"handoff"}` (saving) or `{"id", "handoff"}` (reading; `handoff` is null when there is none) |
 | `criteria` | `{"id", "criteria": [criterion], "rollup"}` |
-| `board` | `{"counts", "in_progress", "ready", "stale", "attention", "done_recent", "head", "generated_at", "approvals_in_use"}` |
+| `board` | `{"counts", "in_progress", "ready", "ready_split", "stale", "attention", "done_recent", "head", "generated_at", "approvals_in_use"}` (`ready_split`: see **Ready split**; `held_back_by` capped at `--limit`) |
 | `activity` | `{"head", "events": [event]}` |
 | `overview` | see **Overview** below; with `--if-head N` and no change since, only `{"head": N, "unchanged": true}` |
 | `roadmap` | `{"releases", "milestones", "features"}`, each item with a `rollup` |
@@ -170,6 +172,18 @@ codes such as `STATE`, `TYPE`, `NEEDS`, `REVIEW_WAITS`, `WIP_LIMIT`,
 `action`, informational only). `note` and `handoff` events carry
 `details.first_line` (the note's first line, at most 120 characters).
 
+**Ready split** (`ready_split` in `board` and `overview`): `{"ready",
+"startable", "waiting", "other", "held_back_by"}`. `ready` counts the
+unclaimed issues in state `ready` = `startable` (what `next` offers with no
+filters) + `waiting` (at least one unmet `needs`, counted once however many)
++ `other` (not offered for another reason: approval, WIP limit, container
+type, a review whose parent is not in review). `held_back_by` lists the
+issues at the end of the waiting issues' `needs` chains (followed
+transitively), most held back first: `{"id", "title", "state", "status",
+"holds_back"}`; `status` is `in progress` or `stale claim` when claimed,
+otherwise the state with spaces (`in review`, `ready`, ...), or `missing`.
+A waiting issue counts once for each distinct head it waits on.
+
 **Overview** (`ait overview --json [--if-head N] [--limit N] [--notes-match P1,P2]`,
 `GET /api/overview?if_head=&limit=&notes_match=`). Read-only; one read
 transaction, so every number comes from the same moment.
@@ -180,6 +194,7 @@ transaction, so every number comes from the same moment.
 | `version`, `now`, `limit` | ait version, the time of the answer, the cap used (default 30, 1..1000) |
 | `counts` | issues per state (every state), plus `in_progress` (live claims) and `stale` (expired claims) |
 | `wip` | per configured limit (`in_progress`, `in_review`, `agent.<tier>`): `{"limit", "used"}` |
+| `ready_split` | see **Ready split** (`held_back_by` capped at `limit`) |
 | `next` | what `next` offers, best first, at most `limit`: `{"id", "title", "type", "state", "agent", "priority"}` |
 | `issues` | issues in `blocked`, `decision`, `in_review`, `ready`, `idea`, `planned` (grouped in that order, each state capped at `limit`, ait's order inside), then every claimed issue (live or stale) not already listed, whatever its state |
 
@@ -422,3 +437,5 @@ answer within `remote_reply_timeout_ms`; the command may have run),
   `framed-rollup`): `rollup` on `ship` and `criteria`, `ait repair`, the
   `FRAMED_PARENT` blocker in `next --explain`, and automatic `ship` events
   (`details.auto = true`) on a framed parent released with its children.
+  Then (2026-12-03, additive): `ready_split` in `board` and `overview`,
+  `next --explain --all` (feature `ready-split`).

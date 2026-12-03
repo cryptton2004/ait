@@ -94,6 +94,7 @@ pub fn board_json(c: &Connection, env: &Env, per: i64) -> Result<Value> {
         counts.insert((*st).to_string(), json!(n));
     }
     counts.insert("offered".into(), json!(ready_ids.len()));
+    let split = crate::waiting::ready_split(c, env, &ap, usize::try_from(per).unwrap_or(3))?;
     counts.insert("in_progress".into(), json!(in_progress.len()));
     counts.insert("stale".into(), json!(stale.len()));
     let cap = |v: Vec<Value>| -> Vec<Value> {
@@ -110,6 +111,7 @@ pub fn board_json(c: &Connection, env: &Env, per: i64) -> Result<Value> {
         "stale": cap(stale),
         "attention": cap(attention),
         "ready": ready,
+        "ready_split": split,
         "done_recent": done_recent,
     }))
 }
@@ -124,6 +126,7 @@ fn render_board(v: &Value, now: i64) -> String {
         n("offered"),
         n("done")
     );
+    let _ = writeln!(out, "{}", crate::waiting::split_line(&v["ready_split"]));
     let more = |shown: usize, total: i64| -> String {
         let extra = total - i64::try_from(shown).unwrap_or(0);
         if extra > 0 {
@@ -186,6 +189,20 @@ fn render_board(v: &Value, now: i64) -> String {
     section(&mut out, "READY", &v["ready"], n("offered"), &|x| {
         format!("{:<12} {}", s(x, "id"), line(s(x, "title"), 60))
     });
+    section(
+        &mut out,
+        "HELD BACK BY",
+        &v["ready_split"]["held_back_by"],
+        0,
+        &|x| {
+            format!(
+                "{:<12} {:<26} {}",
+                s(x, "id"),
+                format!("{} holds back {}", s(x, "status"), x["holds_back"]),
+                line(s(x, "title"), 40)
+            )
+        },
+    );
     section(&mut out, "DONE", &v["done_recent"], n("done"), &|x| {
         format!(
             "{:<12} {:<8} {}",
