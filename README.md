@@ -57,7 +57,7 @@ where the last session stopped.
 | Area | What you get |
 |---|---|
 | Issues | Tasks, bugs, features, milestones, releases and reviews; priorities P0–P4, rank, size, labels, expected dates, agent tier and effort |
-| Dependencies | `needs` links (optionally "until in review"), cycle detection, "why isn't this ready?" with `next --explain` |
+| Dependencies | `needs` links (optionally "until in review"), order-only `after` links that never block, cycle detection, "why isn't this ready?" with `next --explain` |
 | Claims | Atomic claims, leases (per claim if you like, up to 30 days), stale-claim takeover, generations |
 | Context | Notes, handoffs, discovered-from links, activity log of every change |
 | Quality gates | Acceptance criteria with evidence, review issues, WIP limits per column and per agent tier, owner approvals |
