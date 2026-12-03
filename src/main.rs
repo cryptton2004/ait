@@ -33,6 +33,7 @@ mod stats;
 mod time;
 mod tls;
 mod update;
+mod waiting;
 
 use args::Args;
 use error::{AitError, Result};
@@ -173,7 +174,14 @@ fn run(raw: Vec<String>) -> Result<Output> {
 
 /// What this build supports beyond the API contract's base, so a client can
 /// switch to a newer call only when the tracker has it (`ait version`).
-pub const FEATURES: &[&str] = &["overview", "head", "group-auto", "update", "framed-rollup"];
+pub const FEATURES: &[&str] = &[
+    "overview",
+    "head",
+    "group-auto",
+    "update",
+    "framed-rollup",
+    "ready-split",
+];
 
 /// Runs one command. Also used by the dashboard, so its writes pass the
 /// same checks as the command line. Every answer that is a JSON object

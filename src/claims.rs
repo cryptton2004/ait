@@ -714,6 +714,25 @@ pub fn cmd_next(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     )?;
     let lease = lease_opt(a)?;
     let ap = load_approvals(env)?;
+    // `--explain --all`: the parser hands `--all` over as the value.
+    if a.opt("explain") == Some("--all") {
+        let prefix = a
+            .opt("prefix")
+            .map(|p| format!("{}-", p.trim().to_ascii_uppercase()));
+        let v = db::read(c, |c| {
+            crate::waiting::explain_all(c, env, &ap, prefix.as_deref())
+        })?;
+        let mut text = String::new();
+        for x in v["issues"].as_array().into_iter().flatten() {
+            let _ = writeln!(text, "{:<12} {}", s(x, "id"), line(s(x, "reason"), 200));
+        }
+        let _ = write!(
+            text,
+            "{} offered, {} not offered",
+            v["offered"], v["not_offered"]
+        );
+        return Ok(Output::new(v, text));
+    }
     if let Some(x) = a.opt("explain") {
         let v = db::read(c, |c| {
             let id = issues::resolve(c, x)?;

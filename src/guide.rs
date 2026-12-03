@@ -37,6 +37,7 @@ Claims (need AIT_SESSION or --as)
   next --claim [filters] [--take-stale] claim the top ready issue atomically
   next --frame [--claim]                idea/planned issues approved for framing
   next --explain <ID>                   why an issue is not offered
+  next --explain --all [--prefix P]     one line per ready issue: offered, or why not
   claim <ID> [--take] [--lease 2d]      claim one issue; --take takes over a stale claim;
                                         --lease sets this claim's lease length (1m..30d)
   heartbeat [<ID>] [--gen N]            renew live leases (any ait call also does)
@@ -55,7 +56,9 @@ Context
   brief <ID> [--out f]                  Markdown brief for a cloud session
 
 Progress
-  board [--limit N]    activity [--since 1h] [--after SEQ] [--issue ID] [--limit N]
+  board [--limit N]    (ready = \"can start now\" + \"waiting on another issue\",
+                       and which issues hold the waiting ones back)
+  activity [--since 1h] [--after SEQ] [--issue ID] [--limit N]
   overview [--if-head N] [--limit N] [--notes-match \"question:,answer:\"]   one-call dashboard data
   stats [--since 7d]   time in each column, cycle time, lead time
   serve [--port N] [--read-only]   local dashboard on http://127.0.0.1 (edits run
@@ -84,6 +87,11 @@ ait for agents - the whole workflow
 2. Get work:     ait next --claim --json
    -> issue, claim.generation (remember it as GEN), latest_handoff.
    Exit 6 = nothing ready. Exit 5 = busy, retry in a moment.
+   Ready issues but nothing offered? `ait board` (and `ait overview`) split the
+   ready count into \"can start now\" (what next offers) and \"waiting on another
+   issue\" (an unfinished needs), and name the issues holding the most back
+   (\"CORE-9-03 (in progress) holds back 22\"). `ait next --explain --all` gives
+   every ready issue's reason in one call.
 3. Resume:       ait show <ID> --json   (issue, links, claim, handoff, notes)
 4. While working:
    ait note <ID> \"decision / dead end / progress\" --gen GEN
