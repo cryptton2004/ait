@@ -372,6 +372,7 @@ pub fn run_checks(c: &Connection, env: &Env, opt: &Checks) -> Result<(Vec<Value>
         }
     }
     let mut needs: HashMap<String, Vec<String>> = HashMap::new();
+    let mut after: HashMap<String, Vec<String>> = HashMap::new();
     for r in strings(
         c,
         "SELECT src, kind, dst, until_state FROM links ORDER BY src, kind, dst",
@@ -414,14 +415,18 @@ pub fn run_checks(c: &Connection, env: &Env, opt: &Checks) -> Result<(Vec<Value>
         }
         if kind == "needs" && src != dst {
             needs.entry(src).or_default().push(dst);
+        } else if kind == "after" && src != dst {
+            after.entry(src).or_default().push(dst);
         }
     }
-    if let Some(cycle) = find_cycle(&needs) {
-        p.push(problem(
-            "CYCLE",
-            cycle.first().map(String::as_str),
-            format!("needs cycle: {}", cycle.join(" -> ")),
-        ));
+    for (kind, graph) in [("needs", &needs), ("after", &after)] {
+        if let Some(cycle) = find_cycle(graph) {
+            p.push(problem(
+                "CYCLE",
+                cycle.first().map(String::as_str),
+                format!("{kind} cycle: {}", cycle.join(" -> ")),
+            ));
+        }
     }
     for r in strings(
         c,

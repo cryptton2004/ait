@@ -19,7 +19,8 @@ Planning
   edit <ID> [same fields as add] [--version N] [--gen N] [--force]
   state <ID> <idea|planned|ready|blocked|decision|dropped|in_review> [--reason r] [--gen N] [--force]
   move <ID> --before ID | --after ID | --top | --bottom
-  link <ID> needs|blocked-by|relates|discovered-from <ID> [--until planned|ready|in_review|done|released]
+  link <ID> needs|blocked-by|after|relates|discovered-from <ID> [--until planned|ready|in_review|done|released]
+                             needs = waits until done; after = order only, never blocks
   unlink <ID> <kind> <ID>
   criteria <ID> [--add \"text\" | --check N [--evidence t] | --uncheck N | --remove N] [--gen N] [--force]
   delete <ID> [--force]
@@ -99,6 +100,8 @@ ait for agents - the whole workflow
    An expired lease is not renewed: claim the issue again (same generation if
    nobody took it over).
    The issue's agent/agent_model/effort/reviewer fields say who should do it.
+   Planning order: ait link B needs A  when B builds on A (B waits for A);
+   ait link B after A  when A should only come first (B is offered once A is taken).
 5. Found new work?  ait add <PREFIX> \"title\" --discovered-from <ID> --body \"...\"
    A defect: add --type bug (it works like a task). Tag with --labels a,b.
    If the reply lists possible_duplicates, check them; if one matches, drop yours:

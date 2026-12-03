@@ -435,6 +435,7 @@ const ISSUE_KEYS: &[&str] = &[
     "reason",
     "parent",
     "needs",
+    "after",
     "relates",
     "release",
     "labels",
@@ -689,6 +690,7 @@ pub fn import_issues(
             let release = refs("release").into_iter().next();
             let needs = refs("needs");
             let relates = refs("relates");
+            let after = refs("after");
             let labels = list_field(o, "labels").unwrap_or_default();
             let order = match o.get("order") {
                 None | Some(Value::Null) => None,
@@ -790,6 +792,10 @@ pub fn import_issues(
             for n in relates {
                 let id = n.split(':').next().unwrap_or_default().to_string();
                 links.push((r.id.clone(), "relates", id, None));
+            }
+            for n in after {
+                let id = n.split(':').next().unwrap_or_default().to_string();
+                links.push((r.id.clone(), "after", id, None));
             }
             match list_field(o, "criteria") {
                 Ok(list) => {

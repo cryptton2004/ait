@@ -13,6 +13,7 @@ use crate::output::{Output, line, s};
 use crate::time::{iso, iso_opt, parse_duration};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 #[derive(Debug, Clone)]
@@ -421,7 +422,12 @@ pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result
             full_tiers.push(tier.to_string());
         }
     }
-    Ok(rows
+    let waits = if p.frame {
+        HashMap::new()
+    } else {
+        after_waits(c)?
+    };
+    let mut ids: Vec<(String, String)> = rows
         .into_iter()
         .filter(|(id, agent, prio, kind)| {
             (p.frame
@@ -437,8 +443,58 @@ pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result
                 && (p.frame || agent.as_ref().is_none_or(|a| !full_tiers.contains(a)))
                 && ap.check(id, t, scope).ok()
         })
-        .map(|r| r.0)
-        .collect())
+        .map(|r| (r.0, r.2))
+        .collect();
+    // `after` links only order work: within one priority, an issue with an
+    // unfinished earlier issue goes behind those without one, and the fewer
+    // earlier issues are left the sooner it comes. Priority still wins. The
+    // sort is stable, so the usual order holds within each group.
+    ids.sort_by(|a, b| {
+        let w = |id: &String| waits.get(id).copied().unwrap_or(0);
+        a.1.cmp(&b.1).then(w(&a.0).cmp(&w(&b.0)))
+    });
+    Ok(ids.into_iter().map(|x| x.0).collect())
+}
+
+/// For every issue with an unfinished `after` issue: how many unfinished
+/// issues come before it, following `after` links through unfinished ones.
+pub fn after_waits(c: &Connection) -> Result<HashMap<String, i64>> {
+    let mut st = c.prepare(
+        "WITH RECURSIVE r(root, id) AS (
+             SELECT l.src, l.dst FROM links l JOIN issues d ON d.id = l.dst
+             WHERE l.kind = 'after' AND d.state NOT IN ('done', 'released', 'dropped')
+             UNION
+             SELECT r.root, l.dst FROM r JOIN links l ON l.src = r.id AND l.kind = 'after'
+             JOIN issues d ON d.id = l.dst
+             WHERE d.state NOT IN ('done', 'released', 'dropped')
+         )
+         SELECT root, COUNT(*) FROM r WHERE id <> root GROUP BY root",
+    )?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The unfinished issues `id` is ordered `after` (direct links only), with
+/// their state and whether someone holds a live claim on them.
+pub fn after_open(c: &Connection, env: &Env, id: &str) -> Result<Vec<Value>> {
+    let mut st = c.prepare(
+        "SELECT l.dst, d.state, d.title, cl.session, cl.lease_until FROM links l
+         JOIN issues d ON d.id = l.dst LEFT JOIN claims cl ON cl.issue = l.dst
+         WHERE l.src = ?1 AND l.kind = 'after'
+           AND d.state NOT IN ('done', 'released', 'dropped')
+         ORDER BY l.dst",
+    )?;
+    let rows = st.query_map([id], |r| {
+        let session: Option<String> = r.get(3)?;
+        let lease: Option<i64> = r.get(4)?;
+        Ok(json!({
+            "id": r.get::<_, String>(0)?,
+            "state": r.get::<_, String>(1)?,
+            "title": r.get::<_, String>(2)?,
+            "claimed": session.is_some() && lease.is_some_and(|l| l > env.now),
+        }))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Tasks `next` would offer with no filters.
@@ -682,10 +738,12 @@ pub fn cmd_next(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
             let id = issues::resolve(c, x)?;
             let b = blockers(c, env, &ap, &id)?;
             let frame = ap.check(&id, today(env), "frame");
+            let after = after_open(c, env, &id)?;
             Ok(json!({
                 "id": id,
                 "ready": b.is_empty(),
                 "blockers": b,
+                "after": after,
                 "frame_approval": {"code": frame.code(), "message": frame.message()},
             }))
         })?;
@@ -698,6 +756,26 @@ pub fn cmd_next(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
                 format!("{} is not offered:\n{}", s(&v, "id"), lines.join("\n"))
             }
             _ => format!("{} is ready and would be offered", s(&v, "id")),
+        };
+        let text = match v["after"].as_array() {
+            Some(af) if !af.is_empty() => {
+                let items: Vec<String> = af
+                    .iter()
+                    .map(|x| {
+                        let held = if x["claimed"].as_bool().unwrap_or(false) {
+                            ", claimed"
+                        } else {
+                            ""
+                        };
+                        format!("{} ({}{held})", s(x, "id"), s(x, "state"))
+                    })
+                    .collect();
+                format!(
+                    "{text}\n- order only (does not block): goes after {}; offered after issues that have nothing earlier left",
+                    items.join(", ")
+                )
+            }
+            _ => text,
         };
         return Ok(Output::new(v, text));
     }

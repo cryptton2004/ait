@@ -51,7 +51,7 @@ pub fn need_unmet_sql() -> String {
     )
 }
 pub const NEEDS_REASON: &[&str] = &["blocked", "decision", "dropped"];
-pub const LINK_KINDS: &[&str] = &["needs", "relates", "discovered_from"];
+pub const LINK_KINDS: &[&str] = &["needs", "after", "relates", "discovered_from"];
 /// Issue types. Releases and milestones can be the `release` of other issues.
 /// `review` issues are checks (code, security, legal...) on their parent:
 /// they start only while the parent is `in_review`.
@@ -486,17 +486,17 @@ pub fn place(c: &Connection, pos: &Place, moving: Option<&str>) -> Result<i64> {
 
 // ------------------------------------------------------------------- links
 
-/// True if `from` reaches `target` through `needs` links.
-fn reaches(c: &Connection, from: &str, target: &str) -> Result<bool> {
+/// True if `from` reaches `target` through links of `kind`.
+fn reaches(c: &Connection, kind: &str, from: &str, target: &str) -> Result<bool> {
     let hit: Option<i64> = c
         .query_row(
             "WITH RECURSIVE r(id) AS (
                  SELECT ?1
                  UNION
-                 SELECT l.dst FROM links l JOIN r ON l.src = r.id WHERE l.kind = 'needs'
+                 SELECT l.dst FROM links l JOIN r ON l.src = r.id WHERE l.kind = ?3
              )
              SELECT 1 FROM r WHERE id = ?2 LIMIT 1",
-            params![from, target],
+            params![from, target, kind],
             |r| r.get(0),
         )
         .optional()?;
@@ -522,10 +522,10 @@ pub fn add_link_until(
             format!("{src} cannot link to itself"),
         ));
     }
-    if kind == "needs" && reaches(c, dst, src)? {
+    if (kind == "needs" || kind == "after") && reaches(c, kind, dst, src)? {
         return Err(AitError::new(
             "CYCLE",
-            format!("{src} needs {dst} would create a cycle ({dst} already needs {src})"),
+            format!("{src} {kind} {dst} would create a cycle ({dst} already {kind} {src})"),
         ));
     }
     let until = until.filter(|u| *u != "done" && kind == "needs");
@@ -598,10 +598,11 @@ pub fn split_until(part: &str) -> (&str, Option<&str>) {
 fn link_kind(k: &str) -> Result<&'static str> {
     match k {
         "needs" | "blocked-by" | "blocked_by" => Ok("needs"),
+        "after" => Ok("after"),
         "relates" => Ok("relates"),
         "discovered-from" | "discovered_from" => Ok("discovered_from"),
         _ => Err(AitError::usage(format!(
-            "unknown link kind '{k}' (use needs, relates, discovered-from)"
+            "unknown link kind '{k}' (use needs, after, relates, discovered-from)"
         ))),
     }
 }
@@ -661,6 +662,8 @@ pub fn links_json(c: &Connection, id: &str) -> Result<Value> {
     Ok(json!({
         "needs": brief_list(c, needs_sql, id)?,
         "needed_by": brief_list(c, &inc("needs"), id)?,
+        "after": brief_list(c, &out("after"), id)?,
+        "before": brief_list(c, &inc("after"), id)?,
         "relates": relates,
         "discovered_from": brief_list(c, &out("discovered_from"), id)?,
         "discovered": brief_list(c, &inc("discovered_from"), id)?,
@@ -1327,7 +1330,7 @@ pub fn cmd_link(c: &Connection, env: &Env, a: &Args, remove: bool) -> Result<Out
         check_until(u)?;
     }
     let src_in = a.req_pos(0, "issue id")?;
-    let kind = link_kind(a.req_pos(1, "link kind (needs, relates, discovered-from)")?)?;
+    let kind = link_kind(a.req_pos(1, "link kind (needs, after, relates, discovered-from)")?)?;
     let dst_in = a.req_pos(2, "other issue id")?;
     let (src, dst, changed) = db::write(c, |c| {
         let src = resolve(c, src_in)?;
@@ -1497,6 +1500,8 @@ fn render_show(v: &Value, now: i64) -> String {
     let l = &v["links"];
     render_refs(&mut out, "needs", &l["needs"]);
     render_refs(&mut out, "needed by", &l["needed_by"]);
+    render_refs(&mut out, "after (order only, does not block)", &l["after"]);
+    render_refs(&mut out, "before (order only)", &l["before"]);
     render_refs(&mut out, "relates", &l["relates"]);
     render_refs(&mut out, "discovered from", &l["discovered_from"]);
     render_refs(&mut out, "discovered", &l["discovered"]);
