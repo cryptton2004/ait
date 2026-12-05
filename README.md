@@ -73,7 +73,8 @@ where the last session stopped.
 
 ## Quick start
 
-Download the latest `ait-…-windows-x64.zip` from the
+Download the latest `ait-…-windows-x64.zip` (or `ait-…-linux-x64.zip` on
+Linux, which holds `ait` instead of `ait.exe`) from the
 [Releases page](../../releases/latest) and unzip it. Then, in your repository:
 
 ```
@@ -98,9 +99,10 @@ ait --db demo.db import --issues examples\demo.jsonl
 ait --db demo.db serve
 ```
 
-**Requirements:** Windows x64 (the published build), `git` on the PATH for the
-git checks. Nothing else: no runtime, no installer, no service. Other
-platforms can build from source (see below); only Windows is tested today.
+**Requirements:** Windows x64 or Linux x64 (the published builds), `git` on
+the PATH for the git checks. Nothing else: no runtime, no installer, no
+service. Other platforms can build from source (see below). Releases are
+tested on Windows and Linux; day-to-day use is on Windows.
 
 ## Installing it for your agents
 
@@ -165,7 +167,7 @@ at the end of [API.md](docs/API.md).
   the host PC for now.
 - No user accounts or permissions; sessions are names agents choose.
 - No GitHub/Jira sync (import from a JSONL inventory is supported).
-- Built and tested on Windows only for now.
+- Used day to day on Windows; Linux builds pass the same tests but see less use.
 
 ## Documentation
 
@@ -200,9 +202,11 @@ To publish a release, open the Actions tab, pick **Release**, click
 **Run workflow** on `main` and choose the bump: `patch` (the default,
 0.1.0 → 0.1.1), `minor` (→ 0.2.0), `major` (→ 1.0.0) or `none` (release the
 version already in `Cargo.toml`). The workflow writes the new version into
-`Cargo.toml` and `Cargo.lock`, runs the gate, builds, pushes a
-`Release vX.Y.Z` commit to `main` and publishes the release with the zip on
-that commit. Nothing is pushed if the gate or the build fails. Pushing a
+`Cargo.toml` and `Cargo.lock`, runs the gate and builds on Windows and on
+Linux, pushes a `Release vX.Y.Z` commit to `main` and publishes the release
+on that commit with `ait-vX.Y.Z-windows-x64.zip`, `ait-vX.Y.Z-linux-x64.zip`
+and a `.sha256` for each. Nothing is pushed, and no release is made, if the
+gate or the build fails on either system. Pushing a
 matching tag yourself (`git tag v0.1.0 && git push origin v0.1.0`) releases
 the version in `Cargo.toml` without bumping it.
 
