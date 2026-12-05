@@ -1,6 +1,7 @@
 {
   "approvals": [
     { "match": "CORE-1", "scope": "build", "until": "2026-12-31", "exclude": ["CORE-1-05"] },
+    { "match": "CORE-4", "scope": "build", "paths": ["scripts/*.ps1", "docs/"] },
     { "match": "PAP-2-01", "scope": "build" }
   ]
 }

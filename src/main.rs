@@ -19,6 +19,7 @@ mod criteria;
 mod db;
 mod error;
 mod exchange;
+mod globs;
 mod guide;
 mod ids;
 mod issues;
@@ -181,6 +182,8 @@ pub const FEATURES: &[&str] = &[
     "update",
     "framed-rollup",
     "ready-split",
+    "approval-paths",
+    "repair-merges",
 ];
 
 /// Runs one command. Also used by the dashboard, so its writes pass the
@@ -220,6 +223,7 @@ fn dispatch_inner(cmd: &str, c: &rusqlite::Connection, env: &db::Env, a: &Args) 
         "stats" => stats::cmd_stats(c, env, a),
         "ship" => roadmap::cmd_ship(c, env, a),
         "repair" => roadmap::cmd_repair(c, env, a),
+        "approvals" => approvals::cmd_approvals(c, env, a),
         "claim" => claims::cmd_claim(c, env, a),
         "release" => claims::cmd_release(c, env, a),
         "done" => claims::cmd_done(c, env, a),

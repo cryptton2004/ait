@@ -18,7 +18,7 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 /// Options whose file this PC reads and sends.
-const FILE_OPTS: &[&str] = &["body-file", "text-file", "from-file"];
+const FILE_OPTS: &[&str] = &["body-file", "text-file", "from-file", "paths-file"];
 
 /// Checks `host:port` (`[v6]:port` for IPv6 addresses).
 pub fn check_target(v: &str) -> std::result::Result<String, String> {

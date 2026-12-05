@@ -106,7 +106,10 @@ never edit it.
    `approvals.example.json`) and commits it on `main`. `"scope": "build"`
    lets agents build `ready` issues; `"scope": "frame"` only lets them write
    up `idea`/`planned` issues (`next --frame`). `from`, `until` and
-   `exclude` are optional.
+   `exclude` are optional. A `build` entry may also list `paths`: globs of
+   owner-approved paths those issues may change (see `docs/COMMANDS.md`,
+   **Approved paths**). `ait` only reports them, in `ait show` and
+   `ait approvals check <ID> --path <path>`.
 2. Set `approvals = git:main:docs/planning/approvals.json` in `default.cfg`.
    Only the committed version on `main` counts, so an uncommitted edit by an
    agent has no effect.
@@ -119,7 +122,8 @@ never edit it.
 
 Check: `tools\ait\ait.exe next --explain <ID>` names why an issue is or isn't
 offered (`FRAME_ONLY`, `EXPIRED`, `EXCLUDED`, `NOT_STARTED`, `NOT_APPROVED`,
-`NO_APPROVALS_FILE`).
+`NO_APPROVALS_FILE`), and `tools\ait\ait.exe approvals check <ID> --path <path>`
+says whether that issue may change that path.
 
 ## 6. Tell the agents: add this block to the target repo's AGENTS.md
 

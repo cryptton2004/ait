@@ -29,7 +29,9 @@ Check compatibility at start-up with `GET /api/version` (HTTP) or
 `features` lists optional abilities by name, so a client can use them only
 when present: `overview` (the `overview` command and `/api/overview`),
 `head` (`head` on every answer), `group-auto` (`add --group auto`),
-`ready-split` (`ready_split` in `board` and `overview`, `next --explain --all`).
+`ready-split` (`ready_split` in `board` and `overview`, `next --explain --all`),
+`approval-paths` (`approval` in `show`, `approvals check`), `repair-merges`
+(`ait repair` closes merged issues left in review).
 `/api/version` on both listeners carries the same `features`.
 
 ## 2. Common shapes
@@ -132,7 +134,8 @@ explains the workflow; `ait help` lists every option.
 | `move` | `{"issue"}` |
 | `delete` | `{"deleted", "title"}` |
 | `link`, `unlink` | `{"changed", "kind", "src", "dst"}` |
-| `show` | `{"issue", "claim", "blockers", "criteria", "links", "notes", "note_count", "latest_handoff", "ready", "rollup"}` |
+| `show` | `{"issue", "claim", "blockers", "criteria", "links", "notes", "note_count", "latest_handoff", "ready", "rollup", "approval"}` (see **Approval** below) |
+| `approvals check ID --path p ...` | `{"id", "ok", "in_use", "source", "build", "paths": [{"path", "covered", "code", "message", "entry", "match", "glob"}]}` (exit 0 when `ok`, 7 when not; see **Approval** below) |
 | `list` | `{"count", "issues": [issue + claim]}` |
 | `next` | `{"mode": "build"\|"frame", "issues": [issue]}` |
 | `next --claim`, `claim` | `{"issue", "claim", "branch", "latest_handoff", "renewed", "taken_from"}` |
@@ -144,7 +147,7 @@ explains the workflow; `ait help` lists every option.
 | `done` | `{"issue", "rollup"}` |
 | `reopen` | `{"issue", "from", "reviews_reset": [id], "rollup", "claim", "latest_handoff", "branch"}` (`claim` and `latest_handoff` are null without `--claim`) |
 | `ship` | `{"released": [id], "ref", "warnings": [string], "rollup"}` |
-| `repair` | `{"dry_run", "changes": [{"id", "from", "to", "summary"}]}` |
+| `repair` | `{"dry_run", "changes": [{"id", "from", "to", "summary", "merge"?}], "skipped": [{"id", "code", "message", "merge", ...}], "merges": {"checked", "repo", "branch", "trailer", "error"}}` — `merge` (full sha) on issues closed from a merge; `skipped` codes `CLAIMED` (+ `holder`, `lease_until`), `REOPENED_AFTER_MERGE`, `REVIEWS_OPEN` (+ `reviews`), `CRITERIA_OPEN` (+ `criteria`); `merges.checked` false (with `error`) when the merges could not be read |
 | `note` | `{"note": {"id", "issue", "kind", "body", "session", "generation", "at", "at_ms"}}` |
 | `handoff` | `{"handoff"}` (saving) or `{"id", "handoff"}` (reading; `handoff` is null when there is none) |
 | `criteria` | `{"id", "criteria": [criterion], "rollup"}` |
@@ -164,6 +167,33 @@ explains the workflow; `ait help` lists every option.
 **Blocker** (in `show`, `next --explain`): `{"code", "message", "ids"?}` with
 codes such as `STATE`, `TYPE`, `NEEDS`, `REVIEW_WAITS`, `WIP_LIMIT`,
 `CLAIMED`, `STALE_CLAIM` and the approval codes.
+
+**Approval** (`approval` in `show`):
+
+```json
+{"in_use": true, "source": "git:main:docs/approvals.json",
+ "build": {"code": "APPROVED", "message": "approved (CORE)", "entry": 0},
+ "frame": {"code": "APPROVED", "message": "approved (CORE)", "entry": 0},
+ "entries": [{"index": 0, "match": "CORE", "scope": "build", "from": null,
+              "until": "2026-12-31", "paths": ["docs/**"]}],
+ "paths": ["docs/**"]}
+```
+
+`build` and `frame` use the approval codes of `next --explain` (`APPROVED`,
+`FRAME_ONLY`, `EXCLUDED`, `EXPIRED`, `NOT_STARTED`, `NOT_APPROVED`,
+`NO_APPROVALS_FILE`); `entry` is the position (from 0, in file order) of the
+entry that approves it, or null. `entries` lists every entry that covers the
+issue now; `paths` is the union of the `paths` of those that cover it for
+build (normalised: a trailing `/` is shown as `/**`). Without an approvals
+file `in_use` is false, `build` is `APPROVED` (everything is offered) and
+`paths` is empty.
+
+In `approvals check`, a path's `code` is `APPROVED` (with `entry`, `match`
+and `glob` of the first entry and glob that cover it), `PATH_NOT_APPROVED`
+(approved to build, no glob covers it), `APPROVALS_NOT_IN_USE`, or the
+build code that keeps the issue from being approved. `ok` is true only when
+every path is `APPROVED`. A path or option it cannot accept is an error
+(exit 2), never an answer.
 
 **Rollup** (containers): `total`, `open`, `in_progress`, `in_review`,
 `done`, `released`, `dropped`, `percent`, `blocked: [id]`,
@@ -441,3 +471,7 @@ answer within `remote_reply_timeout_ms`; the command may have run),
   (`details.auto = true`) on a framed parent released with its children.
   Then (2026-12-03, additive): `ready_split` in `board` and `overview`,
   `next --explain --all` (feature `ready-split`).
+  Then (2026-12-05, additive): `paths` on build approvals, `approval` in
+  `show`, `ait approvals check` (feature `approval-paths`); `ait repair`
+  closes merged issues left in review, with `skipped` and `merges` in its
+  answer and `--repo` (feature `repair-merges`).

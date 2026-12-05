@@ -1404,6 +1404,7 @@ pub fn show_json(c: &Connection, env: &Env, id: &str, note_limit: i64) -> Result
         "notes": notes::recent(c, id, note_limit)?,
         "note_count": notes::count(c, id)?,
         "criteria": crate::criteria::list(c, id)?,
+        "approval": approvals.show_json(id, crate::time::day_number(env.now)),
     }))
 }
 
@@ -1483,6 +1484,26 @@ fn render_show(v: &Value, now: i64) -> String {
     }
     if v["rollup"].is_object() {
         let _ = writeln!(out, "rollup: {}", roadmap::rollup_line(&v["rollup"]));
+    }
+    let ap = &v["approval"];
+    if ap["in_use"] == true {
+        let paths: Vec<&str> = ap["paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let granted = if paths.is_empty() {
+            "no owner-approved paths".to_string()
+        } else {
+            format!("owner-approved paths: {}", line(&paths.join(", "), 200))
+        };
+        let _ = writeln!(
+            out,
+            "approval: build {}; {}",
+            line(s(&ap["build"], "message"), 120),
+            granted
+        );
     }
     if let Some(cr) = v["criteria"].as_array()
         && !cr.is_empty()
