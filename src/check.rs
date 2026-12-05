@@ -123,6 +123,27 @@ pub fn git_merged(
     rev: &str,
     trailer: &str,
 ) -> std::result::Result<HashMap<String, String>, String> {
+    Ok(git_merges(repo, rev, trailer)?
+        .into_iter()
+        .map(|(id, m)| (id, m.sha))
+        .collect())
+}
+
+/// The newest first-parent merge on a branch that names an id.
+#[derive(Debug, Clone)]
+pub struct Merge {
+    pub sha: String,
+    /// Committer time of the merge, in ms.
+    pub at: i64,
+}
+
+/// Merged ids with the newest first-parent merge of `rev` in `repo` that
+/// carries `<trailer>: <ID>`.
+pub fn git_merges(
+    repo: &Path,
+    rev: &str,
+    trailer: &str,
+) -> std::result::Result<HashMap<String, Merge>, String> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -130,7 +151,7 @@ pub fn git_merged(
             "log",
             "--first-parent",
             "--merges",
-            "--format=%H%x00%B%x1e",
+            "--format=%H%x00%ct%x00%B%x1e",
             rev,
             "--",
         ])
@@ -145,11 +166,17 @@ pub fn git_merged(
     }
     let mut merged = HashMap::new();
     for rec in String::from_utf8_lossy(&out.stdout).split('\u{1e}') {
-        let Some((sha, msg)) = rec.trim_start().split_once('\0') else {
+        let mut parts = rec.trim_start().splitn(3, '\0');
+        let (Some(sha), Some(ct), Some(msg)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
         };
+        let at = ct.trim().parse::<i64>().unwrap_or(0).saturating_mul(1000);
+        // git log lists newest first: keep the first merge seen per id.
         for id in trailer_ids(msg, trailer) {
-            merged.entry(id).or_insert_with(|| sha.trim().to_string());
+            merged.entry(id).or_insert_with(|| Merge {
+                sha: sha.trim().to_string(),
+                at,
+            });
         }
     }
     Ok(merged)

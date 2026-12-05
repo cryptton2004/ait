@@ -240,6 +240,15 @@ pub fn write<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> 
     }
 }
 
+/// Runs `f` in a write transaction like `write`, then always rolls it
+/// back: a dry run that sees exactly what a real run would do.
+pub fn rehearse<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let r = f(conn);
+    let _ = conn.execute_batch("ROLLBACK");
+    r
+}
+
 /// Runs `f` inside one read transaction, for a consistent multi-query view.
 pub fn read<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     conn.execute_batch("BEGIN DEFERRED")?;

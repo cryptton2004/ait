@@ -46,11 +46,52 @@ The result is `target\release\ait.exe`; never commit an `ait.exe`.
   offers `ready` issues to `next`; a `frame` approval offers `idea`/`planned`
   issues to `next --frame` (write up, don't build). `ait` never writes this
   file, so protect it from agents with an `ask` rule in `.claude/settings.json`.
+  A `build` entry may also list `paths`: owner-approved paths the issues it
+  covers may change, as globs (see **Approved paths** below). `ait` only
+  reports them, in `show` and `approvals check`; a caller decides what to do
+  with the answer.
 - **Agent tiers:** `agent.<tier> = <model>` lines in `default.cfg` (shipped:
   light, standard, deep). An issue's `--agent deep` then shows as
   `agent_model: opus` in `show`, `next` and claims.
 - **Identity:** every agent sets `AIT_SESSION=<unique name>` (or passes
   `--as <name>`). Claims belong to sessions.
+
+## Approved paths
+
+A `build` entry of the approvals file may carry `"paths"`, a list of globs
+naming owner-approved paths that the issues it covers may change:
+
+```json
+{"match": "CORE-4", "scope": "build", "until": "2026-12-31",
+ "paths": ["scripts/*.ps1", "docs/", "**/Cargo.toml"]}
+```
+
+- `paths` needs `"scope": "build"` written in the same entry; anything else
+  is a configuration error.
+- An entry's paths count while that entry covers the issue for build:
+  matching, between `from` and `until`, and not excluded. The paths of every
+  such entry count (their union), in file order. Leaving `paths` out, or
+  `[]`, approves no path.
+- Paths are repository paths as git writes them: relative, `/` between
+  folders, compared exactly (case matters on every system). A leading `./`
+  is dropped. Absolute paths, drive letters, `\`, empty segments, `.` and
+  `..` are refused.
+- In a glob, `*` matches any characters inside one folder name (dot files
+  too). `**` as a whole segment matches any number of folders: none or more
+  in the middle (`docs/**/*.md` matches `docs/a.md` and `docs/x/a.md`), one
+  or more at the end (`docs/**` covers everything under `docs`, not a file
+  named `docs`). A trailing `/` means everything under that folder (`docs/`
+  is `docs/**`). Nothing else is special, and `?`, `[`, `]`, `{`, `}`, a
+  leading `!` and `**` inside a name are refused.
+
+`ait show <ID>` reports the approval (`approval` in `--json`), and
+`ait approvals check <ID> --path ...` answers per path. For a caller that
+acts on the answer without asking anyone: read the approvals from the
+committed file (`approvals = git:main:...`, so the change being checked
+cannot edit them), check every path the change touches (for a rename, both
+names), ask again when the change or the main branch moves, and treat
+anything but exit 0 with `"ok": true` as "not approved". An older `ait`
+without the `approval-paths` feature (`ait version`) ignores `paths`.
 
 ## Agent workflow
 
@@ -88,9 +129,10 @@ Every command accepts `--json` (machine output), `--as <session>`,
 | `link <ID> needs\|blocked-by\|after\|relates\|discovered-from <ID> [--until state]` / `unlink …` | Links. `needs` (alias `blocked-by`) keeps the issue waiting until the other one is done, or reaches the `--until` state (`planned`, `ready`, `in_review`, `done`, `released`). `after` only sets order and never blocks: see **Order** below. Cycles are refused |
 | `criteria <ID>` | Acceptance criteria. No option lists them; `--add "text"` (one per line), `--check N [--evidence "test name, commit or link"]`, `--uncheck N`, `--remove N`. Same claim rules as `edit` |
 | `delete <ID> [--force]` | Deletes an issue. Refused if it is claimed or other issues need it, unless `--force`. The id is retired and never reused |
-| `show <ID> [--notes N]` | Issue, links, claim, readiness with reasons, latest handoff, recent notes |
+| `show <ID> [--notes N]` | Issue, links, claim, readiness with reasons, latest handoff, recent notes, and the issue's owner approval: whether it is approved to build and to frame (or why not), and its owner-approved paths |
+| `approvals check <ID> --path p [--path p ...]` | Which of these repository paths an owner approval lets the issue change. The paths may instead come as a JSON array: `--paths-json '["a","b"]'`, or `--paths-file f` (`-` = stdin). One line per path in text mode. Exit 0 when every path is approved, 7 when any is not (the answer is printed either way). Fails closed: without an approvals file, or with a configured file that is missing, no path is approved |
 | `list` | `--state a,b`, `--prefix P`, `--ready`, `--claimed`, `--stale`, `--all` (include done and dropped), `--limit N`, `--type`, `--priority P0,P1`, `--agent tier`, `--parent ID`, `--release ID`, `--tree` (indented by parent) |
-| `repair [--dry-run]` | One pass of the rollup over every parent: closes framed parents and containers whose children all finished before the rollup covered them (for example a task left `planned` after all its child issues were done). `--dry-run` lists what would move. Safe to run again: it changes nothing once every parent matches its children |
+| `repair [--dry-run] [--repo path]` | Two passes in one transaction. First, every task or bug in `in_review` whose newest first-parent merge on the main branch carries its trailer (`Issue-ID: <ID>` by default, as `check --git` reads it) is closed as `done`, with a summary naming the merge; its parents roll up as after `done`. It is left alone, and listed under "left for you" with a reason, when someone holds a live claim on it (`CLAIMED`), when it was reopened at or after that merge's commit time (`REOPENED_AFTER_MERGE`: close it by hand once the new work lands), when it has open review issues (`REVIEWS_OPEN`) or when its acceptance criteria are unchecked (`CRITERIA_OPEN`). A merge stands in for missing review issues; reviews that exist must pass. Second, one pass of the rollup over every parent: closes framed parents and containers whose children all finished before the rollup covered them. `--dry-run` runs the same transaction and rolls it back, so it shows exactly what a real run would move. Without a repository (`repo =`, `--repo`, or the one holding the database) or when git fails, only the second pass runs and the answer says why merges were not checked. Safe to run again |
 | `ship <ID> [--ref r] [--force]` | Release a release, milestone or feature: every member must be done or dropped, and every done task merged into `main` (with the `Issue-ID` trailer, or in `git_baseline`) and, when `origin/main` exists, pushed. Marks the container and its done members `released`. `--force` skips the git checks |
 | `roadmap [--all]` | Releases, milestones and features, each with done/total, percent, in progress, the next offered member, open decisions and blocked members. A container's members are its children (`parent`) and everything whose `release` is it, recursively |
 | `next` | What would be offered, by priority then order; an issue ordered `after` an unfinished one comes after the rest of its priority (`--prefix`, `--limit`, `--agent`, `--priority`, `--type`; tasks and bugs (and reviews) unless `--type` is given). `--claim` claims the top one. `--take-stale` also takes over expired claims. `--frame` offers `idea`/`planned` issues with a frame approval instead. `--explain ID` says why an issue isn't offered and names the approval cause (`FRAME_ONLY`, `EXPIRED`, `EXCLUDED`, `NOT_STARTED`, `NOT_APPROVED`, `NO_APPROVALS_FILE`); a need on a framed parent adds a `FRAMED_PARENT` blocker that says which of its children are still open, or what else holds it. `--explain --all` does it for every `ready` issue in one call, one line each (`offered`, or its blockers joined); `--prefix` narrows it |
@@ -170,6 +212,12 @@ in review, done and released.
   `next --explain` on an issue held by such a parent adds a `FRAMED_PARENT`
   blocker naming the open children; `ait repair` closes parents left behind
   by older versions.
+- *Merged but still in review:* when a merge carrying an issue's trailer
+  reaches the main branch some other way than the usual close (for example
+  a manual publish), `ait repair` closes it. A merge that is reverted on the
+  main branch does not reopen anything by itself: reopen the issue with
+  `ait reopen <ID> --reason reverted`. From then on `repair` leaves it to be
+  closed by hand (or by a newer merge).
 - *Release:* once everything is done and merged, `ait ship <ID>` marks it
   `released`.
 - *WIP limits:* `wip.in_progress`, `wip.in_review` and `wip.agent.<tier>` in

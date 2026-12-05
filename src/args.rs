@@ -202,6 +202,15 @@ impl Args {
             .and_then(|(_, v)| v.as_deref())
     }
 
+    /// Every value given for a repeatable option, in order.
+    pub fn all(&self, name: &str) -> Vec<&str> {
+        self.opts
+            .iter()
+            .filter(|(k, _)| k == name)
+            .filter_map(|(_, v)| v.as_deref())
+            .collect()
+    }
+
     pub fn take_opt(&mut self, name: &str) -> Option<String> {
         let mut found = None;
         self.opts.retain(|(k, v)| {

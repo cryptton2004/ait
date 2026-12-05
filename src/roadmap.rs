@@ -714,50 +714,180 @@ pub fn auto_rollup(c: &Connection, env: &Env, id: &str) -> Result<Vec<Value>> {
     settle(c, env, parent_of(c, id)?, id)
 }
 
-/// `ait repair [--dry-run]`: one pass of the rollup over every parent, for
-/// parents left behind before the rollup covered them (for example a framed
-/// task whose children all finished while it stayed planned). Idempotent.
-pub fn cmd_repair(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
-    a.expect(&["dry-run"], 0)?;
-    let dry = a.flag("dry-run");
-    let parents = |c: &Connection| -> Result<Vec<String>> {
+/// Whether `id` went back to work (`ait reopen`, or a forced state change
+/// out of done/released) at or after `since` (ms).
+fn reopened_since(c: &Connection, id: &str, since: i64) -> Result<bool> {
+    let n: i64 = c.query_row(
+        "SELECT COUNT(*) FROM events WHERE issue = ?1 AND at >= ?2 AND (action = 'reopen'
+             OR (action = 'state' AND json_extract(details, '$.from') IN ('done', 'released')))",
+        params![id, since],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+/// Closes, as `done`, the tasks and bugs in review whose newest merge on
+/// the main branch carries their trailer, then runs the rollup over every
+/// parent. Issues it must leave alone go to `skipped` with a reason code.
+fn repair_pass(
+    c: &Connection,
+    env: &Env,
+    merges: Option<&std::collections::HashMap<String, check::Merge>>,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    let mut changes = Vec::new();
+    let mut skipped = Vec::new();
+    if let Some(merges) = merges {
+        let ids: Vec<String> = {
+            let mut st = c.prepare(
+                "SELECT id FROM issues WHERE type IN ('task', 'bug') AND state = 'in_review'
+                 ORDER BY id",
+            )?;
+            st.query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for id in ids {
+            let Some(m) = merges.get(&id.to_ascii_uppercase()) else {
+                continue;
+            };
+            let short = &m.sha[..m.sha.len().min(12)];
+            let mut skip = |code: &str, message: String, extra: Value| {
+                let mut v = json!({"id": id, "code": code, "message": message, "merge": m.sha});
+                if let (Some(o), Value::Object(e)) = (v.as_object_mut(), extra) {
+                    o.extend(e);
+                }
+                skipped.push(v);
+            };
+            if let Some(r) = claims::claim_row(c, &id)?
+                && r.live(env.now)
+            {
+                let cl = claims::claim_json(&r, env.now);
+                skip(
+                    "CLAIMED",
+                    format!(
+                        "{id} is merged in {short} but {} holds a live claim on it (lease until {}); its claimant closes it",
+                        s(&cl, "session"),
+                        s(&cl, "lease_until")
+                    ),
+                    json!({"holder": cl["session"], "lease_until": cl["lease_until"]}),
+                );
+                continue;
+            }
+            if reopened_since(c, &id, m.at)? {
+                skip(
+                    "REOPENED_AFTER_MERGE",
+                    format!(
+                        "{id} was reopened after its merge {short}; close it by hand once the new work lands (ait done {id} --force --summary ...)"
+                    ),
+                    json!({}),
+                );
+                continue;
+            }
+            let (_, open) = claims::open_reviews(c, &id)?;
+            if !open.is_empty() {
+                skip(
+                    "REVIEWS_OPEN",
+                    format!(
+                        "{id} is merged in {short} but its reviews are open: {}",
+                        open.join(", ")
+                    ),
+                    json!({"reviews": open}),
+                );
+                continue;
+            }
+            let crit = crate::criteria::open(c, &id)?;
+            if !crit.is_empty() {
+                let ns: Vec<String> = crit.iter().map(|n| format!("#{n}")).collect();
+                skip(
+                    "CRITERIA_OPEN",
+                    format!(
+                        "{id} is merged in {short} but its acceptance criteria {} are unchecked",
+                        ns.join(", ")
+                    ),
+                    json!({"criteria": crit}),
+                );
+                continue;
+            }
+            let summary = format!(
+                "merged in {short} on {} (closed by ait repair)",
+                env.cfg.main_branch
+            );
+            c.execute(
+                "UPDATE issues SET state = 'done', reason = NULL, summary = ?2, done_at = ?3,
+                     version = version + 1, updated_at = ?3 WHERE id = ?1",
+                params![id, summary, env.now],
+            )?;
+            c.execute(
+                "UPDATE claims SET session = NULL, lease_until = NULL WHERE issue = ?1",
+                [&id],
+            )?;
+            // Not `auto`: that marks a rollup close (see `auto_moved`).
+            db::event(
+                c,
+                env,
+                Some(&id),
+                "done",
+                json!({"summary": summary, "from": "in_review", "via": "repair",
+                       "merge": m.sha, "forced": false}),
+            )?;
+            changes.push(json!({"id": id, "from": "in_review", "to": "done",
+                                "summary": summary, "merge": m.sha}));
+            changes.extend(auto_rollup(c, env, &id)?);
+        }
+    }
+    let parents: Vec<String> = {
         let mut st = c.prepare(
             "SELECT DISTINCT p.id FROM issues i JOIN issues p ON p.id = i.parent
              WHERE i.type <> 'review' ORDER BY p.id",
         )?;
-        let ids = st
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(ids)
+        st.query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
     };
-    let changes: Vec<Value> = if dry {
-        db::read(c, |c| {
-            let mut out = Vec::new();
-            for p in parents(c)? {
-                if let Some(m) = decide(c, env, &p)? {
-                    out.push(json!({"id": m.id, "from": m.from, "to": m.to, "summary": m.summary}));
-                }
-            }
-            Ok(out)
-        })?
+    for p in parents {
+        changes.extend(settle(c, env, Some(p.clone()), "repair")?);
+    }
+    Ok((changes, skipped))
+}
+
+/// `ait repair [--dry-run] [--repo <path>]`: closes the tasks and bugs left
+/// in review although a first-parent merge on the main branch carries
+/// their trailer, then makes one pass of the rollup over every parent (for
+/// parents left behind before the rollup covered them). `--dry-run` runs
+/// the same transaction and rolls it back, so it shows exactly what a real
+/// run would do. Idempotent.
+pub fn cmd_repair(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
+    a.expect(&["dry-run", "repo"], 0)?;
+    let dry = a.flag("dry-run");
+    let repo = a
+        .opt("repo")
+        .map(std::path::PathBuf::from)
+        .or_else(|| env.cfg.repo_dir(&env.db_path));
+    let (merges, scan_error) = match &repo {
+        None => (
+            None,
+            Some("no repository: set repo = in default.cfg or pass --repo <path>".to_string()),
+        ),
+        Some(r) => match check::git_merges(r, &env.cfg.main_branch, &env.cfg.trailer) {
+            Ok(m) => (Some(m), None),
+            Err(e) => (None, Some(e)),
+        },
+    };
+    let (changes, skipped) = if dry {
+        db::rehearse(c, |c| repair_pass(c, env, merges.as_ref()))?
     } else {
         db::write(c, |c| {
-            let mut out = Vec::new();
-            for p in parents(c)? {
-                out.extend(settle(c, env, Some(p.clone()), "repair")?);
+            let (changes, skipped) = repair_pass(c, env, merges.as_ref())?;
+            if !changes.is_empty() {
+                db::event(c, env, None, "repair", json!({"changes": changes}))?;
             }
-            if !out.is_empty() {
-                db::event(c, env, None, "repair", json!({"changes": out}))?;
-            }
-            Ok(out)
+            Ok((changes, skipped))
         })?
     };
     let mut text = if changes.is_empty() {
-        "nothing to repair: every parent matches its children".to_string()
+        "nothing to repair".to_string()
     } else if dry {
-        format!("would move {} parent(s):", changes.len())
+        format!("would move {} issue(s):", changes.len())
     } else {
-        format!("moved {} parent(s):", changes.len())
+        format!("moved {} issue(s):", changes.len())
     };
     for x in &changes {
         let _ = write!(
@@ -767,9 +897,36 @@ pub fn cmd_repair(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
             s(x, "from"),
             s(x, "to")
         );
+        if !s(x, "merge").is_empty() {
+            let _ = write!(
+                text,
+                " (merged in {})",
+                &s(x, "merge")[..s(x, "merge").len().min(12)]
+            );
+        }
+    }
+    if !skipped.is_empty() {
+        let _ = write!(text, "\nleft for you ({}):", skipped.len());
+        for x in &skipped {
+            let _ = write!(text, "\n  {}", line(s(x, "message"), 300));
+        }
+    }
+    if let Some(e) = &scan_error {
+        let _ = write!(text, "\nnote: merges were not checked: {}", line(e, 300));
     }
     Ok(Output::new(
-        json!({"dry_run": dry, "changes": changes}),
+        json!({
+            "dry_run": dry,
+            "changes": changes,
+            "skipped": skipped,
+            "merges": {
+                "checked": scan_error.is_none(),
+                "repo": repo.as_ref().map(|r| r.display().to_string()),
+                "branch": env.cfg.main_branch,
+                "trailer": env.cfg.trailer,
+                "error": scan_error,
+            },
+        }),
         text,
     ))
 }

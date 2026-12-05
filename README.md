@@ -60,8 +60,8 @@ where the last session stopped.
 | Dependencies | `needs` links (optionally "until in review"), order-only `after` links that never block, cycle detection, "why isn't this ready?" with `next --explain` (or `--explain --all` for every ready issue), and a board that splits ready into "can start now" and "waiting on another issue" and names what holds the most back |
 | Claims | Atomic claims, leases (per claim if you like, up to 30 days), stale-claim takeover, generations |
 | Context | Notes, handoffs, discovered-from links, activity log of every change |
-| Quality gates | Acceptance criteria with evidence, review issues, WIP limits per column and per agent tier, owner approvals |
-| Releases | Roll-up progress for features, milestones and releases; a task framed into child issues closes by itself when they finish; `ait ship` checks every member is done and merged |
+| Quality gates | Acceptance criteria with evidence, review issues, WIP limits per column and per agent tier, owner approvals, including owner-approved paths a caller can ask about (`ait approvals check`) |
+| Releases | Roll-up progress for features, milestones and releases; a task framed into child issues closes by itself when they finish; `ait ship` checks every member is done and merged; `ait repair` closes work whose merge reached the main branch while it was still in review |
 | Dashboard | Kanban board with drag and drop, list view with search, filters and bulk changes, releases view with expected dates, roadmap, flow statistics (table or chart), activity feed |
 | Integration | Versioned HTTP API and live event stream for your own UI ([API.md](docs/API.md)), CORS for local origins |
 | Several PCs (optional) | LAN mode, off by default: one host PC keeps the database, agents on other PCs use the same `ait` commands over TLS 1.3 with a pinned certificate and a revocable token per PC; claims stay atomic |
