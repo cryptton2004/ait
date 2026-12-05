@@ -1,16 +1,21 @@
-# Publishes a GitHub Release with the ait zip. Two ways to start it:
+# Publishes a GitHub Release with the ait zips for Windows and Linux. Two
+# ways to start it:
 #   1. Actions tab -> Release -> "Run workflow" (on main), choosing a bump:
 #        patch (default) 0.1.0 -> 0.1.1, minor 0.1.0 -> 0.2.0,
 #        major 0.1.0 -> 1.0.0, or none (release the version already in
 #        Cargo.toml, e.g. after bumping it by hand).
 #      The workflow writes the new version into Cargo.toml and Cargo.lock,
-#      runs the gate, builds, pushes a "Release vX.Y.Z" commit to main and
-#      creates the tag and release on that commit. Nothing is pushed if the
-#      gate or the build fails, or if main moved while the run was going.
+#      runs the gate and builds on Windows and on Linux, pushes a
+#      "Release vX.Y.Z" commit to main and creates the tag and release on
+#      that commit. Nothing is pushed if the gate or the build fails on
+#      either system, or if main moved while the run was going.
 #   2. Push a version tag yourself: git tag v0.1.0 && git push origin v0.1.0
 #      (the tag must match the version in Cargo.toml; nothing is bumped).
 # A version can be released once.
-# Users download the zip from the repository's "Releases" page
+# Each release holds, with stable names a script can build from the tag:
+#   ait-vX.Y.Z-windows-x64.zip (+ .sha256)   holds ait.exe
+#   ait-vX.Y.Z-linux-x64.zip   (+ .sha256)   holds ait
+# Users download them from the repository's "Releases" page
 # (…/releases/latest always points at the newest one).
 name: Release
 
@@ -33,21 +38,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
+  # Works out the version (bumping it if asked) and checks it was not released
+  # yet. The bumped Cargo.toml and Cargo.lock go to the build jobs as an
+  # artifact, so both systems build exactly the same version.
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      bumped: ${{ steps.bump.outputs.bumped }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Rust toolchain (stable, with rustfmt and clippy)
-        run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable
-
       - name: Bump the version
+        id: bump
         if: github.event_name == 'workflow_dispatch' && inputs.bump != 'none'
         env:
           BUMP: ${{ inputs.bump }}
@@ -71,9 +75,10 @@ jobs:
           sed -i "/^name = \"ait\"$/{n;s/^version = \"$old\"$/version = \"$new\"/}" Cargo.lock
           git diff --stat
           [ "$(git diff --numstat | wc -l)" -eq 2 ] || { echo "Expected Cargo.toml and Cargo.lock to change" >&2; exit 1; }
-          echo "BUMPED=1" >> "$GITHUB_ENV"
+          echo "bumped=1" >> "$GITHUB_OUTPUT"
 
       - name: Work out the version
+        id: version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -86,7 +91,54 @@ jobs:
             echo "Release $want already exists: bump version in Cargo.toml first" >&2
             exit 1
           fi
-          echo "VERSION=$want" >> "$GITHUB_ENV"
+          echo "version=$want" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the bumped version files
+        if: steps.bump.outputs.bumped == '1'
+        uses: actions/upload-artifact@v7
+        with:
+          name: version-files
+          path: |
+            Cargo.toml
+            Cargo.lock
+          retention-days: 1
+
+  # The same gate and build on both systems. If either fails, nothing is
+  # pushed and no release is made, so a release always has both zips.
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: windows-latest
+            os: windows
+            exe: ait.exe
+          - runner: ubuntu-latest
+            os: linux
+            exe: ait
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Use the bumped version files
+        if: needs.prepare.outputs.bumped == '1'
+        uses: actions/download-artifact@v8
+        with:
+          name: version-files
+          path: .
+
+      - name: Rust toolchain (stable, with rustfmt and clippy)
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
 
       - name: Quality gate
         run: |
@@ -99,24 +151,75 @@ jobs:
         run: cargo build --release --locked
 
       - name: Package
+        env:
+          OS_NAME: ${{ matrix.os }}
+          EXE: ${{ matrix.exe }}
         run: |
-          name="ait-$VERSION-windows-x64"
+          name="ait-$VERSION-$OS_NAME-x64"
           # Same layout as the repository, so the links between the docs work.
           mkdir -p "dist/$name/docs" "dist/$name/examples" "dist/$name/scripts"
-          cp target/release/ait.exe default.cfg approvals.example.json \
+          cp "target/release/$EXE" default.cfg approvals.example.json \
              README.md INSTALL.md LICENSE "dist/$name/"
           cp docs/COMMANDS.md docs/API.md "dist/$name/docs/"
           cp examples/demo.jsonl "dist/$name/examples/"
           cp scripts/make-cert.ps1 scripts/make-cert.sh "dist/$name/scripts/"
           cd dist
-          7z a "$name.zip" "$name" > /dev/null
+          if [ "$OS_NAME" = windows ]; then
+            7z a "$name.zip" "$name" > /dev/null
+          else
+            # Info-ZIP keeps the Unix permissions, so `ait` unzips runnable.
+            chmod 755 "$name/$EXE" "$name/scripts/make-cert.sh"
+            zip -qr "$name.zip" "$name"
+          fi
           sha256sum "$name.zip" > "$name.zip.sha256"
           ls -la
 
-      # Only after the gate and the build passed. A plain push: if main moved
-      # meanwhile it is refused and no release is made (run again).
+      - name: Keep the zip for the release job
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.os }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          retention-days: 1
+
+  # Runs only when both builds passed.
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Use the bumped version files
+        if: needs.prepare.outputs.bumped == '1'
+        uses: actions/download-artifact@v8
+        with:
+          name: version-files
+          path: .
+
+      - name: Collect both zips
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Check both zips are there
+        run: |
+          ls -la dist
+          for os in windows linux; do
+            f="dist/ait-$VERSION-$os-x64.zip"
+            [ -f "$f" ] && [ -f "$f.sha256" ] || { echo "Missing $f or its .sha256" >&2; exit 1; }
+            (cd dist && sha256sum -c "$(basename "$f").sha256")
+          done
+
+      # A plain push: if main moved meanwhile it is refused and no release is
+      # made (run again).
       - name: Push the version bump to main
-        if: env.BUMPED == '1'
+        if: needs.prepare.outputs.bumped == '1'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

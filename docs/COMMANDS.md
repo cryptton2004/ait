@@ -388,7 +388,7 @@ copy. Nothing changes unless every step passes:
 
 1. **Find the release.** `update_url` (default: the newest GitHub release of
    ait) is read with the system's `curl`; the zip for this PC
-   (`*-windows-x64.zip`) and its `.sha256` are downloaded, and a zip that does
+   (`*-windows-x64.zip`, or `*-linux-x64.zip` on Linux) and its `.sha256` are downloaded, and a zip that does
    not match is refused. Offline: `OFFLINE` (exit 5), nothing changed.
    `update_url = off` turns looking online off (`--from` still works).
 2. **Test the new exe.** It is unpacked (with the system's `tar`) and run as

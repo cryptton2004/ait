@@ -14,7 +14,8 @@ and `ait guide` print the same information from the program.
 
 - **Prebuilt:** download the newest `ait-…-windows-x64.zip` from the ait
   repository's Releases page. It holds `ait.exe`, `default.cfg`, this file
-  and the docs.
+  and the docs. On Linux, take `ait-…-linux-x64.zip` instead; it holds
+  `ait` in place of `ait.exe`. Each zip has a `.sha256` beside it.
 - **Build:** from the ait repository root, run `cargo build --release`.
   The result is `target\release\ait.exe`. On Windows, `.\build.ps1` does the
   same with half the CPU cores, copies `ait.exe` to the repository root
