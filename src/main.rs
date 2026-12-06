@@ -35,6 +35,7 @@ mod time;
 mod tls;
 mod update;
 mod waiting;
+mod workers;
 
 use args::Args;
 use error::{AitError, Result};

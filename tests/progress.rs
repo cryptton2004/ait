@@ -238,6 +238,69 @@ fn serve_answers_dashboard_and_api_on_localhost_only() {
     drop(server);
 }
 
+/// The dashboard server once started one thread per connection without a
+/// limit and panicked ("failed to spawn thread") when the OS refused one.
+/// Now the number of handler threads is capped: connections past the cap
+/// get an immediate 503 BUSY, and the server keeps serving afterwards.
+#[test]
+fn serve_caps_its_threads_and_stays_up_when_full() {
+    const MAX_CONNS: usize = 128;
+    let t = T::new("serve_busy");
+    t.ok(None, &["add", "CORE", "one"]);
+    let (mut server, port) = start_server(&t, &[]);
+    assert_eq!(get(port, "/api/head").0, 200);
+    // Idle connections each hold a handler thread (until its 5 s read
+    // timeout), so these fill every place.
+    let idle: Vec<TcpStream> = (0..MAX_CONNS)
+        .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    // Connections are accepted in order, so the next ones find no place.
+    // They are answered without sending a request (nothing is read).
+    for _ in 0..3 {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 503 "), "{out}");
+        assert!(out.contains("Retry-After: 1"), "{out}");
+        let body = out.split_once("\r\n\r\n").map(|b| b.1).unwrap_or("");
+        let v: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(v["error"]["code"], "BUSY");
+        assert_eq!(v["error"]["retryable"], true);
+    }
+    // Closing the idle connections frees their places; the server answers
+    // normally again and never stopped.
+    drop(idle);
+    let start = Instant::now();
+    loop {
+        // A BUSY answer may come with a reset (the request was not read),
+        // so failed reads count as "not yet".
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let req = format!("GET /api/head HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let mut out = String::new();
+        let _ = s
+            .write_all(req.as_bytes())
+            .and_then(|_| s.read_to_string(&mut out));
+        if out.starts_with("HTTP/1.1 200 ") {
+            break;
+        }
+        assert!(
+            out.is_empty() || out.starts_with("HTTP/1.1 503 "),
+            "only BUSY while the places free up: {out}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "places were never freed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        server.0.try_wait().unwrap().is_none(),
+        "the server must still be running"
+    );
+}
+
 /// Starts `ait serve --port 0` (plus `extra`) and returns it with its port.
 fn start_server(t: &T, extra: &[&str]) -> (Server, u16) {
     let mut c = t.cmd(None, &["serve", "--port", "0"]);

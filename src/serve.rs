@@ -91,7 +91,7 @@ fn watch_exe(exe: std::path::PathBuf, port: u16) {
     let Some(start) = file_stamp(&exe) else {
         return;
     };
-    std::thread::spawn(move || {
+    let started = crate::workers::spawn_background("ait-update-watch", move || {
         loop {
             std::thread::sleep(Duration::from_secs(2));
             let now = file_stamp(&exe);
@@ -126,6 +126,12 @@ fn watch_exe(exe: std::path::PathBuf, port: u16) {
             }
         }
     });
+    if let Err(e) = started {
+        crate::workers::warn(
+            "cannot watch for updates (restart after `ait update` by hand)",
+            &e,
+        );
+    }
 }
 
 /// Version of the HTTP and `--json` contract described in docs/API.md.
@@ -225,16 +231,31 @@ pub fn cmd_serve(_c: &Connection, env: &Env, a: &Args) -> Result<Output> {
             db_path: env.db_path.clone(),
             machine: None,
         };
-        std::thread::spawn(move || crate::lan::run(l, base));
+        crate::workers::spawn_background("ait-lan", move || crate::lan::run(l, base)).map_err(
+            |e| AitError::new("IO_ERROR", format!("cannot start the LAN listener: {e}")),
+        )?;
     }
     // One short-lived thread (with its own connection) per request, so an
-    // idle browser connection cannot block the others.
+    // idle browser connection cannot block the others. At most MAX_CONNS run
+    // at once, and a thread that cannot be started costs one connection,
+    // never the server.
     for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
+        let stream = match stream {
+            Ok(s) => s,
+            Err(e) => {
+                crate::workers::warn("cannot accept a connection", &e);
+                crate::workers::back_off();
+                continue;
+            }
+        };
+        let Some(slot) = CONNS.try_take() else {
+            busy(stream);
+            continue;
+        };
         let cfg = env.cfg.clone();
         let db_path = env.db_path.clone();
         let server = Arc::clone(&server);
-        std::thread::spawn(move || {
+        let started = crate::workers::spawn("ait-http", slot, move || {
             let base = Env {
                 now: 0,
                 session: None,
@@ -244,8 +265,38 @@ pub fn cmd_serve(_c: &Connection, env: &Env, a: &Args) -> Result<Output> {
             };
             let _ = handle(stream, &base, &server);
         });
+        if let Err(e) = started {
+            // The connection was closed unanswered; the page retries.
+            crate::workers::warn("cannot start a thread for a request", &e);
+            crate::workers::back_off();
+        }
     }
     Ok(Output::new(json!({"stopped": true}), ""))
+}
+
+/// Dashboard requests handled at once (event streams included). Requests
+/// past it are answered 503 at once instead of starting more threads.
+const MAX_CONNS: usize = 128;
+static CONNS: crate::workers::Limit = crate::workers::Limit::new(MAX_CONNS);
+
+/// Answers 503 BUSY from the accept loop (no thread), without reading the
+/// request; a short write timeout keeps a stuck client from stalling it.
+fn busy(mut s: TcpStream) {
+    let body = json!({"error": {
+        "code": "BUSY",
+        "message": "the dashboard server is handling too many requests; retry shortly",
+        "retryable": true
+    }})
+    .to_string();
+    let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
+    let head = format!(
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nRetry-After: 1\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = s.write_all(head.as_bytes());
+    let _ = s.write_all(body.as_bytes());
+    let _ = s.flush();
+    let _ = s.shutdown(std::net::Shutdown::Write);
 }
 
 fn respond(s: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) -> std::io::Result<()> {
