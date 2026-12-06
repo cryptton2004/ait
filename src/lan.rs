@@ -20,7 +20,6 @@ use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// Host jobs that never run for a remote PC.
@@ -32,7 +31,7 @@ pub const REFUSED_OPTS: &[&str] = &["db", "config", "as", "remote", "out", "repo
 
 const MAX_CLI_BODY: usize = 8 * 1024 * 1024;
 const MAX_CONNS: usize = 64;
-static CONNS: AtomicUsize = AtomicUsize::new(0);
+static CONNS: crate::workers::Limit = crate::workers::Limit::new(MAX_CONNS);
 
 /// An address range such as `192.168.1.0/24` (a bare address is one host).
 #[derive(Debug, Clone, PartialEq)]
@@ -193,18 +192,18 @@ pub fn prepare(env: &Env, a: &Args, dashboard_port: u16) -> Result<Lan> {
     })
 }
 
-struct Slot;
-impl Drop for Slot {
-    fn drop(&mut self) {
-        CONNS.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Accept loop; one short-lived thread per connection.
+/// Accept loop; one short-lived thread per connection, at most `MAX_CONNS`.
 pub fn run(lan: Lan, base: Env) {
     let base = Arc::new(base);
     for stream in lan.listener.incoming() {
-        let Ok(stream) = stream else { continue };
+        let stream = match stream {
+            Ok(s) => s,
+            Err(e) => {
+                crate::workers::warn("cannot accept a LAN connection", &e);
+                crate::workers::back_off();
+                continue;
+            }
+        };
         let ok_peer = stream
             .peer_addr()
             .is_ok_and(|p| allowed(&lan.allow, p.ip()));
@@ -213,18 +212,20 @@ pub fn run(lan: Lan, base: Env) {
             let _ = stream.shutdown(std::net::Shutdown::Both);
             continue;
         }
-        if CONNS.fetch_add(1, Ordering::SeqCst) >= MAX_CONNS {
-            CONNS.fetch_sub(1, Ordering::SeqCst);
+        let Some(slot) = CONNS.try_take() else {
             let _ = stream.shutdown(std::net::Shutdown::Both);
             continue;
-        }
-        let slot = Slot;
+        };
         let tls = Arc::clone(&lan.tls);
         let base = Arc::clone(&base);
-        std::thread::spawn(move || {
-            let _slot = slot;
+        let started = crate::workers::spawn("ait-lan-conn", slot, move || {
             let _ = handle(stream, tls, &base);
         });
+        if let Err(e) = started {
+            // The connection was closed unanswered; the client retries.
+            crate::workers::warn("cannot start a thread for a LAN request", &e);
+            crate::workers::back_off();
+        }
     }
 }
 

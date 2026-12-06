@@ -261,6 +261,13 @@ DNS rebinding). Responses are `application/json; charset=utf-8`, carry
 `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, a framing
 policy (see below), and close the connection.
 
+At most 128 requests are handled at once (open event streams included).
+A connection past that gets an immediate `503` `BUSY` (retryable, with
+`Retry-After: 1`) without its request being read; retry it. If the
+operating system cannot start a thread for a request, that one connection
+is closed unanswered and the server keeps running (a warning goes to
+stderr, at most every 10 seconds).
+
 ### Reading (GET)
 
 | path | body |
