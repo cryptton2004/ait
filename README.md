@@ -89,6 +89,9 @@ tools\ait\ait.exe serve
 
 Open <http://127.0.0.1:7777/>. Add `tools/ait/ait.exe` to `.gitignore`.
 
+New issues get priority P2 unless `--priority` is given; to raise a whole
+prefix by default, add for example `priority.CORE = P1` to `default.cfg`.
+
 Want something to look at first? The zip also holds `examples\demo.jsonl`, a made-up
 backlog of 100 issues. Import it into a scratch database, from the unzipped
 folder:
