@@ -51,7 +51,7 @@ Inputs accept a unique prefix of an id; outputs always use the full id.
 | `title`, `body` | string | `body` is left out by `list` and `next` |
 | `type` | string | `task`, `bug`, `feature`, `milestone`, `release`, `review` (a `bug` behaves exactly like a `task`) |
 | `state` | string | see states below |
-| `priority` | string | `P0` (most urgent) .. `P4` |
+| `priority` | string | `P0` (most urgent) .. `P4`; a new issue without one gets `priority.<PREFIX>` from the config, else `P2` |
 | `order` | int | rank inside a priority; lower comes first (`ait move`) |
 | `parent`, `release` | id or null | containers this issue belongs to |
 | `agent`, `agent_model` | string or null | recommended tier and the model it maps to |

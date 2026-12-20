@@ -875,7 +875,9 @@ pub fn cmd_add(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
                 legacy,
                 env.now,
                 f.kind.as_deref().unwrap_or("task"),
-                f.priority.as_deref().unwrap_or("P2"),
+                f.priority
+                    .as_deref()
+                    .unwrap_or_else(|| env.cfg.default_priority(&id)),
                 none_if_empty(f.agent.clone()),
                 none_if_empty(f.effort.clone()),
                 none_if_empty(f.reviewer.clone()),

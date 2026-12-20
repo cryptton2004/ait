@@ -633,7 +633,7 @@ pub fn import_issues(
                 errs.push(e.message);
             }
             let priority = str_field(o, "priority")
-                .unwrap_or("P2")
+                .unwrap_or_else(|| env.cfg.default_priority(&r.id))
                 .to_ascii_uppercase();
             if !PRIORITIES.contains(&priority.as_str()) {
                 errs.push(format!("unknown priority '{priority}'"));
