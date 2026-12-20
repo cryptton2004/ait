@@ -432,7 +432,9 @@ fn with_write_lock<T>(c: Option<&Connection>, f: impl FnOnce() -> Result<T>) -> 
     let Some(c) = c else { return f() };
     c.busy_timeout(LOCK_WAIT)?;
     let r = db::write(c, |_| f()).map_err(|e| {
-        if e.code == "BUSY" {
+        // Only the lock itself is reworded; a BUSY from the swap (an exe
+        // still running) keeps its own message.
+        if e.code == "BUSY" && e.message.starts_with("database is busy") {
             AitError::new(
                 "BUSY",
                 "the database stayed busy; nothing was changed. Try again",
@@ -459,7 +461,9 @@ fn swap_in(exe: &Path, new: &Path) -> Result<PathBuf> {
             AitError::new(
                 "BUSY",
                 format!(
-                    "cannot remove {} (still running?): {e}; nothing was changed",
+                    "cannot replace {}: a program is still running from it (on Windows \
+                     usually an `ait serve` started before the last update); stop it, or \
+                     rename that file, and try again. Nothing was changed ({e})",
                     display(&prev)
                 ),
             )
@@ -718,6 +722,22 @@ pub fn cmd_update(c: Option<&Connection>, env: &Env, a: &Args) -> Result<Output>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_exe_is_not_reported_as_a_busy_database() {
+        let c = Connection::open_in_memory().unwrap();
+        let e = with_write_lock(Some(&c), || -> Result<()> {
+            Err(AitError::new(
+                "BUSY",
+                "cannot replace x: a program is still running from it",
+            )
+            .retryable())
+        })
+        .unwrap_err();
+        assert_eq!(e.code, "BUSY");
+        assert!(e.message.contains("still running"), "{}", e.message);
+        assert!(!e.message.contains("database"), "{}", e.message);
+    }
 
     #[test]
     fn versions_compare_as_numbers() {

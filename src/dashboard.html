@@ -848,7 +848,8 @@ function newDialog() {
     pf.setAttribute("list", "prefixes");
     const ti = field(g, "Title", inp("", "one line (required)"), false, "title");
     const ty = field(g, "Type", sel(TYPES, "task"));
-    const pr = field(g, "Priority", sel(PRIORITIES, "P2"));
+    // Empty = the configured default for the prefix (priority.<PREFIX>), else P2.
+    const pr = field(g, "Priority", sel([["", "default"], ...PRIORITIES], ""));
     const st = field(g, "State", sel(STATES, "ready"));
     const rs = field(g, "Reason", inp("", "for blocked, decision, dropped"));
     const pa = field(g, "Parent", inp("", "feature id (optional)"));
@@ -871,7 +872,8 @@ function newDialog() {
       if (NEEDS_REASON.includes(st.value) && !rs.value.trim()) need(rs, "A reason is required for " + st.value + ".");
       if (["done", "released", "in_review"].includes(st.value)) need(st, "New issues cannot start as " + st.value + ".");
       if (ty.value === "review" && !pa.value.trim()) need(pa, "A review needs a parent: the issue it reviews.");
-      const a = ["add", pf.value.trim(), ti.value.trim(), "--type", ty.value, "--priority", pr.value, "--state", st.value];
+      const a = ["add", pf.value.trim(), ti.value.trim(), "--type", ty.value, "--state", st.value];
+      if (pr.value) a.push("--priority", pr.value);
       const opt = (name, v) => { if (v.trim()) a.push("--" + name, v.trim()); };
       opt("reason", rs.value); opt("parent", pa.value); opt("release", rl.value); opt("needs", nd.value);
       opt("agent", ag.value); opt("effort", ef.value); opt("criteria", ac.value); opt("labels", lb.value); opt("due", du.value); opt("body", bd.value);

@@ -104,6 +104,9 @@ pub struct Config {
     pub agents: Vec<(String, String)>,
     /// WIP limits: `in_progress`, `in_review` and `agent.<tier>`.
     pub wip: Vec<(String, i64)>,
+    /// Default priority of a new issue by id prefix (`priority.CORE = P1`);
+    /// a prefix not listed gets P2.
+    pub priorities: Vec<(String, String)>,
     pub port: u16,
     /// Local web origins (a factory UI) allowed to read and write through
     /// the dashboard API, e.g. http://localhost:5173.
@@ -151,6 +154,7 @@ impl Default for Config {
             repo: None,
             agents: Vec::new(),
             wip: Vec::new(),
+            priorities: Vec::new(),
             allowed_origins: Vec::new(),
             port: 7777,
             main_branch: "main".to_string(),
@@ -213,8 +217,22 @@ fn resolve(dir: &Path, v: &str) -> PathBuf {
     if p.is_absolute() { p } else { dir.join(p) }
 }
 
+impl Config {
+    /// The priority a new issue with this id gets when none is given.
+    pub fn default_priority(&self, id: &str) -> &str {
+        let prefix = id.split('-').next().unwrap_or("");
+        self.priorities
+            .iter()
+            .find(|(p, _)| p == prefix)
+            .map_or("P2", |(_, v)| v.as_str())
+    }
+}
+
 pub fn parse(text: &str, dir: &Path) -> Result<Config> {
     let mut cfg = Config::default();
+    // `priority.<PREFIX>` lines, checked against `prefixes` once the whole
+    // file is read (the keys may come in any order).
+    let mut priority_lines: Vec<(usize, String)> = Vec::new();
     for (n, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -298,6 +316,25 @@ pub fn parse(text: &str, dir: &Path) -> Result<Config> {
                 }
                 cfg.wip.retain(|(w, _)| *w != what);
                 cfg.wip.push((what, n));
+            }
+            k if k.starts_with("priority.") => {
+                let prefix = k["priority.".len()..].trim().to_ascii_uppercase();
+                let value = v.to_ascii_uppercase();
+                if !crate::ids::is_prefix(&prefix) {
+                    return Err(bad(
+                        "use priority.<PREFIX> = P0..P4, e.g. priority.CORE = P1 (prefix: 2-5 letters A-Z)",
+                    ));
+                }
+                if !crate::issues::PRIORITIES.contains(&value.as_str()) {
+                    return Err(bad(&format!(
+                        "priority.{prefix} must be P0..P4 (P0 most urgent), not '{v}'"
+                    )));
+                }
+                if cfg.priorities.iter().any(|(p, _)| *p == prefix) {
+                    return Err(bad(&format!("priority.{prefix} is set twice")));
+                }
+                priority_lines.push((n + 1, prefix.clone()));
+                cfg.priorities.push((prefix, value));
             }
             k if k.starts_with("agent.") => {
                 let tier = k["agent.".len()..].trim().to_ascii_lowercase();
@@ -415,6 +452,19 @@ pub fn parse(text: &str, dir: &Path) -> Result<Config> {
                 cfg.update_url = (!v.is_empty()).then(|| v.to_string());
             }
             _ => return Err(bad(&format!("unknown key '{k}'"))),
+        }
+    }
+    if !cfg.prefixes.is_empty() {
+        for (line, prefix) in &priority_lines {
+            if !cfg.prefixes.contains(prefix) {
+                return Err(AitError::new(
+                    "CONFIG",
+                    format!(
+                        "default.cfg line {line}: priority.{prefix}: '{prefix}' is not one of the configured prefixes ({})",
+                        cfg.prefixes.join(", ")
+                    ),
+                ));
+            }
         }
     }
     Ok(cfg)
@@ -636,6 +686,37 @@ remote_timeout_ms = 500
             "remote_timeout_ms = 0",
         ] {
             assert!(parse(bad, dir).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn priority_per_prefix() {
+        let dir = Path::new(".");
+        // Order does not matter: priority.* may come before prefixes.
+        let c = parse(
+            "priority.core = p1\nprefixes = CORE, BUG, PAP\npriority.BUG = P0\n",
+            dir,
+        )
+        .unwrap();
+        assert_eq!(c.default_priority("CORE-1-00"), "P1");
+        assert_eq!(c.default_priority("BUG-3-07"), "P0");
+        assert_eq!(c.default_priority("PAP-1-00"), "P2");
+        assert_eq!(Config::default().default_priority("CORE-1-00"), "P2");
+        // Without a prefixes list any well-formed prefix is accepted.
+        assert!(parse("priority.FW = P1", dir).is_ok());
+        for bad in [
+            "priority.CORE = P5",
+            "priority.CORE = high",
+            "priority.CORE =",
+            "priority.TOOLONG = P1",
+            "priority. = P1",
+            "priority.CORE = P1\npriority.core = P0",
+            "prefixes = CORE\npriority.FW = P1",
+            "priority.FW = P1\nprefixes = CORE",
+        ] {
+            let e = parse(bad, dir).unwrap_err();
+            assert_eq!(e.code, "CONFIG", "{bad}");
+            assert!(e.message.contains("priority"), "{bad}: {}", e.message);
         }
     }
 

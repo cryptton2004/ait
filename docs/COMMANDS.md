@@ -122,7 +122,7 @@ Every command accepts `--json` (machine output), `--as <session>`,
 
 | Command | What it does |
 |---|---|
-| `add <PREFIX\|PREFIX-N\|ID> "title"` | New issue. With a bare prefix the id follows the hierarchy: a feature, milestone or release opens a new group (`CORE-2-00`); an issue with `--parent` takes the next number in its parent's group (`CORE-2-01`); any other issue takes the next number in the newest group that is not a feature's (or opens one). `CORE-2` picks the next number in group 2, `CORE-1-05` exactly that id. Options: `--body`/`--body-file` (Markdown), `--after ID` (next free number after it, placed after it in the order), `--state` (default `ready`), `--reason`, `--size`, `--spec`, `--parent`, `--legacy`, `--needs A,B` (or `A:in_review` to wait only until A reaches that state), `--discovered-from ID`, `--criteria "one per line"` (acceptance criteria), `--type task\|bug\|feature\|milestone\|release\|review` (default task; a bug works exactly like a task but is marked as a bug; a review needs `--parent`), `--priority P0..P4` (default P2), `--agent <tier>`, `--effort low\|medium\|high\|xhigh\|max`, `--reviewer <name>`, `--release <release or milestone id>`, `--labels a,b` (lowercase words), `--due YYYY-MM-DD` (expected date; `--due ""` clears it), `--group auto` (with `--parent`: when the parent's group has no free number left, number the issue like a loose one instead of failing with `GROUP_FULL`; it keeps its parent link. Without it a full group is still refused, because the middle number means the feature). After adding, the reply lists open issues with a similar title (`possible_duplicates`) so you can drop a duplicate |
+| `add <PREFIX\|PREFIX-N\|ID> "title"` | New issue. With a bare prefix the id follows the hierarchy: a feature, milestone or release opens a new group (`CORE-2-00`); an issue with `--parent` takes the next number in its parent's group (`CORE-2-01`); any other issue takes the next number in the newest group that is not a feature's (or opens one). `CORE-2` picks the next number in group 2, `CORE-1-05` exactly that id. Options: `--body`/`--body-file` (Markdown), `--after ID` (next free number after it, placed after it in the order), `--state` (default `ready`), `--reason`, `--size`, `--spec`, `--parent`, `--legacy`, `--needs A,B` (or `A:in_review` to wait only until A reaches that state), `--discovered-from ID`, `--criteria "one per line"` (acceptance criteria), `--type task\|bug\|feature\|milestone\|release\|review` (default task; a bug works exactly like a task but is marked as a bug; a review needs `--parent`), `--priority P0..P4` (default: `priority.<PREFIX>` from the config for the id's prefix, else P2), `--agent <tier>`, `--effort low\|medium\|high\|xhigh\|max`, `--reviewer <name>`, `--release <release or milestone id>`, `--labels a,b` (lowercase words), `--due YYYY-MM-DD` (expected date; `--due ""` clears it), `--group auto` (with `--parent`: when the parent's group has no free number left, number the issue like a loose one instead of failing with `GROUP_FULL`; it keeps its parent link. Without it a full group is still refused, because the middle number means the feature). After adding, the reply lists open issues with a similar title (`possible_duplicates`) so you can drop a duplicate |
 | `edit <ID>` | Change any field `add` takes. `--version N` refuses the change if someone else changed the issue first. A claimed issue can only be edited by its claimant (`--gen N`), or with `--force` |
 | `state <ID> <state> [--reason r]` | `idea`, `planned`, `ready`, `blocked`, `decision`, `dropped`, `in_review`. `blocked`, `decision` and `dropped` need a reason; a `blocked` or `decision` reason must say why it waits, not only when it wakes, and may end with one wake clause (see **Waiting and wake clauses**; `add --state` follows the same rule). `in_review` submits the work for review (all acceptance criteria checked, gives the claim back). `dropped` also gives the claim back; `blocked` and `decision` keep it, because the holder is expected to come back. When a claim is freed, the answer says whose it was: `"released": {"session", "generation"}` (otherwise `null`), and a `release` event records why. Use `done` to close an issue and `ship` to release it. Finished work is reopened with `ait reopen` (here only with `--force`); a claimed issue only changes by its claimant or with `--force` |
 | `move <ID> --before/--after ID \| --top \| --bottom` | Change the order (the order is what `next` follows) |
@@ -258,6 +258,13 @@ in review, done and released.
 - *WIP limits:* `wip.in_progress`, `wip.in_review` and `wip.agent.<tier>` in
   `default.cfg`. A full column refuses new claims (or submissions) with
   `WIP_LIMIT`, which is retryable; `next` skips tiers that are full.
+- *Default priority by prefix:* `priority.<PREFIX> = P0..P4` in
+  `default.cfg` (e.g. `priority.CORE = P1`) is the priority `add` and
+  `import --issues` give a new issue of that prefix when none is given; an
+  explicit `--priority` always wins and unlisted prefixes get P2. A value
+  other than P0..P4, or a prefix missing from `prefixes` (when that list is
+  set), is a `CONFIG` error. The dashboard's New issue form uses it when its
+  Priority is left at "default".
 
 **Try it with demo data:** `examples/demo.jsonl` is a made-up backlog of 100
 issues (3 releases, 3 milestones, 14 features, tasks, bugs, reviews, links,
@@ -269,7 +276,7 @@ labels and criteria). Load it into a scratch database and open the dashboard:
 `title` (required), `id` or `legacy`, `type` (or `kind`), `body`, `state`
 (default `ready`), `reason`, `parent`, `release`, `needs` and `relates`
 (lists), `labels` (list, appended to the body), `size`, `spec`, `order`,
-`after` (list: issues it is ordered after), `priority` (default P2), `agent`, `effort`, `reviewer`, `done_summary`,
+`after` (list: issues it is ordered after), `priority` (default `priority.<PREFIX>` from the config, else P2), `agent`, `effort`, `reviewer`, `done_summary`,
 `source` (appended to the body), `criteria` (list of acceptance criteria),
 `due` (`YYYY-MM-DD`, the expected date, mainly for releases). `parent`, `release`, `needs` and `relates`
 may name an id or any record's `legacy` value. A record's id is its `id`, else

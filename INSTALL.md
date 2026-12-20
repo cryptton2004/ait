@@ -233,6 +233,13 @@ Add to `default.cfg` if wanted:
 wip.in_progress = 6
 wip.in_review = 4
 wip.agent.deep = 1
+
+# Default priority of new issues by id prefix (P0 most urgent .. P4).
+# Used when `add` (or `import --issues`) gets no priority; an explicit
+# --priority always wins; prefixes not listed get P2. A prefix must be in
+# `prefixes` when that list is set; a bad value stops ait with a CONFIG error.
+priority.CORE = P1
+priority.BUG = P1
 ```
 
 Releasing: when every item of a release, milestone or feature is done and
