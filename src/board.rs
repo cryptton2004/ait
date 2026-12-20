@@ -64,6 +64,26 @@ pub fn board_json(c: &Connection, env: &Env, per: i64) -> Result<Value> {
             }))
         },
     )?;
+    // Each waiting issue's wake clause and whether anything is moving it.
+    let mut attention = attention;
+    let (mut dead, mut held, mut none) = (0, 0, 0);
+    for x in &mut attention {
+        let w = crate::wakes::status(c, env, x["reason"].as_str())?;
+        match w["status"].as_str() {
+            Some("dead") => dead += 1,
+            Some("held") => held += 1,
+            Some("none") => none += 1,
+            _ => {}
+        }
+        x["wake"] = w;
+    }
+    // Flagged waits first, so a capped board still shows them.
+    let rank = |x: &Value| match x["wake"]["status"].as_str() {
+        Some("dead") => 0,
+        Some("held") => 1,
+        _ => 2,
+    };
+    attention.sort_by_key(|x| rank(x));
     let ap = claims::load_approvals(env)?;
     let ready_ids = claims::ready_ids(c, env, &ap, false)?;
     let mut ready = Vec::new();
@@ -94,6 +114,9 @@ pub fn board_json(c: &Connection, env: &Env, per: i64) -> Result<Value> {
         counts.insert((*st).to_string(), json!(n));
     }
     counts.insert("offered".into(), json!(ready_ids.len()));
+    counts.insert("dead_wakes".into(), json!(dead));
+    counts.insert("held_wakes".into(), json!(held));
+    counts.insert("no_wake".into(), json!(none));
     let split = crate::waiting::ready_split(c, env, &ap, usize::try_from(per).unwrap_or(3))?;
     counts.insert("in_progress".into(), json!(in_progress.len()));
     counts.insert("stale".into(), json!(stale.len()));
@@ -127,6 +150,14 @@ fn render_board(v: &Value, now: i64) -> String {
         n("done")
     );
     let _ = writeln!(out, "{}", crate::waiting::split_line(&v["ready_split"]));
+    if n("dead_wakes") + n("held_wakes") > 0 {
+        let _ = writeln!(
+            out,
+            "wakes: {} dead (nothing is moving the issue they wait for), {} held (the wait is over but the issue still waits)",
+            n("dead_wakes"),
+            n("held_wakes")
+        );
+    }
     let more = |shown: usize, total: i64| -> String {
         let extra = total - i64::try_from(shown).unwrap_or(0);
         if extra > 0 {
@@ -177,12 +208,18 @@ fn render_board(v: &Value, now: i64) -> String {
         &v["attention"],
         n("decision") + n("blocked"),
         &|x| {
+            let flag = crate::wakes::flag(&x["wake"]);
             format!(
-                "{:<12} {:<8} {} ({})",
+                "{:<12} {:<8} {} ({}){}",
                 s(x, "id"),
                 s(x, "state"),
                 line(s(x, "title"), 40),
-                line(s(x, "reason"), 40)
+                line(s(x, "reason"), 40),
+                if flag.is_empty() {
+                    String::new()
+                } else {
+                    format!("  [{flag}]")
+                }
             )
         },
     );

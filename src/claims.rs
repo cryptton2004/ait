@@ -205,6 +205,18 @@ pub fn blockers(c: &Connection, env: &Env, ap: &Approvals, id: &str) -> Result<V
             out.push(json!({"code": "FRAMED_PARENT", "message": msg, "id": dst}));
         }
     }
+    if state == "ready" && crate::issues::WORK_TYPES.contains(&kind.as_str()) {
+        let open = crate::roadmap::open_children(c, id)?;
+        if !open.is_empty() {
+            out.push(json!({
+                "code": "OPEN_CHILDREN",
+                "message": format!(
+                    "it is framed into child issues and closes by itself when they finish; work on them instead: {}",
+                    open.join(", ")
+                ),
+            }));
+        }
+    }
     if let Some(w) = wip_block(c, env, id)? {
         out.push(json!({"code": "WIP_LIMIT", "message": w}));
     }
@@ -401,6 +413,15 @@ pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result
                WHERE l.src = i.id AND l.kind = 'needs' AND NEED_UNMET)
            AND (i.type <> 'review' OR EXISTS (
                SELECT 1 FROM issues p WHERE p.id = i.parent AND p.state = 'in_review'))
+           AND (i.type NOT IN ('task', 'bug')
+                OR NOT EXISTS (
+                    SELECT 1 FROM issues k WHERE k.parent = i.id AND k.type = 'task'
+                      AND k.state <> 'dropped'
+                      AND NOT EXISTS (SELECT 1 FROM links dl WHERE dl.src = k.id
+                                      AND dl.kind IN ('discovered_from', 'needs') AND dl.dst = i.id))
+                OR NOT EXISTS (
+                    SELECT 1 FROM issues k WHERE k.parent = i.id AND k.type <> 'review'
+                      AND k.state NOT IN ('done', 'released', 'dropped')))
            AND (c.session IS NULL OR (?1 AND c.lease_until <= ?2))
          ORDER BY i.priority, i.ord, i.id"
     };
@@ -445,15 +466,59 @@ pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result
         })
         .map(|r| (r.0, r.2))
         .collect();
+    let holds = crate::wakes::holds(c)?;
+    let held = |id: &String| holds.get(id).map_or(0, |h| h.count);
+    // An issue that holds others back ranks at the best priority among
+    // them (a P2 that a P1 waits for is offered as a P1).
+    let prio = |id: &String, own: &String| -> String {
+        match holds.get(id).and_then(|h| h.best.as_ref()) {
+            Some(b) if b < own => b.clone(),
+            _ => own.clone(),
+        }
+    };
+    let w = |id: &String| waits.get(id).copied().unwrap_or(0);
+    // Frame mode: an issue holding back more than FRAME_FIRST_HOLDS others
+    // is framed ahead of all other work, most held back first.
+    let jump = |id: &String| p.frame && held(id) > FRAME_FIRST_HOLDS;
     // `after` links only order work: within one priority, an issue with an
     // unfinished earlier issue goes behind those without one, and the fewer
-    // earlier issues are left the sooner it comes. Priority still wins. The
-    // sort is stable, so the usual order holds within each group.
+    // earlier issues are left the sooner it comes. Priority still wins.
+    // Then the more an issue holds back, the sooner it comes. The sort is
+    // stable, so the usual order holds within each group.
     ids.sort_by(|a, b| {
-        let w = |id: &String| waits.get(id).copied().unwrap_or(0);
-        a.1.cmp(&b.1).then(w(&a.0).cmp(&w(&b.0)))
+        let (ja, jb) = (jump(&a.0), jump(&b.0));
+        jb.cmp(&ja)
+            .then_with(|| {
+                if ja && jb {
+                    held(&b.0).cmp(&held(&a.0))
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then_with(|| prio(&a.0, &a.1).cmp(&prio(&b.0, &b.1)))
+            .then_with(|| w(&a.0).cmp(&w(&b.0)))
+            .then_with(|| held(&b.0).cmp(&held(&a.0)))
     });
     Ok(ids.into_iter().map(|x| x.0).collect())
+}
+
+/// `next --frame` frames an issue that holds back more than this many
+/// others ahead of all other work (FW-103-29's rule).
+pub const FRAME_FIRST_HOLDS: usize = 3;
+
+/// Why `next` ranks `id` where it does, when it holds others back:
+/// `{holds_back, rank_priority, frame_first}`; `None` when it holds none.
+pub fn ranking(holds: &HashMap<String, crate::wakes::Hold>, id: &str, own: &str) -> Option<Value> {
+    let h = holds.get(id)?;
+    let rank = match &h.best {
+        Some(b) if b.as_str() < own => b.as_str(),
+        _ => own,
+    };
+    Some(json!({
+        "holds_back": h.count,
+        "rank_priority": rank,
+        "frame_first": h.count > FRAME_FIRST_HOLDS,
+    }))
 }
 
 /// For every issue with an unfinished `after` issue: how many unfinished
@@ -739,11 +804,17 @@ pub fn cmd_next(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
             let b = blockers(c, env, &ap, &id)?;
             let frame = ap.check(&id, today(env), "frame");
             let after = after_open(c, env, &id)?;
+            let own: String =
+                c.query_row("SELECT priority FROM issues WHERE id = ?1", [&id], |r| {
+                    r.get(0)
+                })?;
+            let rk = ranking(&crate::wakes::holds(c)?, &id, &own);
             Ok(json!({
                 "id": id,
                 "ready": b.is_empty(),
                 "blockers": b,
                 "after": after,
+                "ranking": rk,
                 "frame_approval": {"code": frame.code(), "message": frame.message()},
             }))
         })?;
@@ -776,6 +847,21 @@ pub fn cmd_next(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
                 )
             }
             _ => text,
+        };
+        let text = if v["ranking"].is_object() {
+            let rk = &v["ranking"];
+            format!(
+                "{text}\n- holds back {} unfinished issue(s); ranked as {}{}",
+                rk["holds_back"],
+                s(rk, "rank_priority"),
+                if rk["frame_first"] == true {
+                    "; framed ahead of other work by next --frame"
+                } else {
+                    ""
+                }
+            )
+        } else {
+            text
         };
         return Ok(Output::new(v, text));
     }
@@ -820,11 +906,14 @@ pub fn cmd_next(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
             .into_iter()
             .take(limit)
             .collect();
+        let holds = crate::wakes::holds(c)?;
         ids.iter()
             .map(|id| {
                 let mut v = issues::get_full(c, &env.cfg, id)?;
+                let rk = ranking(&holds, id, s(&v, "priority"));
                 if let Some(o) = v.as_object_mut() {
                     o.remove("body");
+                    o.insert("ranking".into(), rk.unwrap_or(Value::Null));
                 }
                 Ok(v)
             })
@@ -832,9 +921,21 @@ pub fn cmd_next(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     })?;
     let mut text = String::new();
     for v in &list {
+        let rk = &v["ranking"];
+        let why = if rk.is_null() {
+            String::new()
+        } else if s(rk, "rank_priority") != s(v, "priority") {
+            format!(
+                "  [holds back {}, ranked as {}]",
+                rk["holds_back"],
+                s(rk, "rank_priority")
+            )
+        } else {
+            format!("  [holds back {}]", rk["holds_back"])
+        };
         let _ = writeln!(
             text,
-            "{:<12} {} {:<8} {}",
+            "{:<12} {} {:<8} {}{why}",
             s(v, "id"),
             s(v, "priority"),
             s(v, "state"),
@@ -1067,13 +1168,7 @@ pub fn cmd_done(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     let (issue, rolled) = issue;
     let mut text = format!("done {}  {}", s(&issue, "id"), line(s(&issue, "title"), 80));
     for r in &rolled {
-        let _ = write!(
-            text,
-            "
-{} moved to {} (all children)",
-            s(r, "id"),
-            s(r, "to")
-        );
+        let _ = write!(text, "\n{}", crate::roadmap::change_line(r));
     }
     Ok(Output::new(json!({"issue": issue, "rollup": rolled}), text))
 }

@@ -31,7 +31,13 @@ when present: `overview` (the `overview` command and `/api/overview`),
 `head` (`head` on every answer), `group-auto` (`add --group auto`),
 `ready-split` (`ready_split` in `board` and `overview`, `next --explain --all`),
 `approval-paths` (`approval` in `show`, `approvals check`), `repair-merges`
-(`ait repair` closes merged issues left in review).
+(`ait repair` closes merged issues left in review), `wake-clauses` (wake
+clauses are read: `wake` on waiting issues in `board` and `overview`, woken
+issues in `rollup` lists), `blocker-ranking` (`ranking` in `next` and
+`next --explain`) and `frame-first` (`next --frame` frames an issue holding
+back more than 3 first) and `framed-ready` (a `ready` task framed into
+child tasks counts as a framed parent; blocker code `OPEN_CHILDREN`; framed
+parents with open reviews move to `in_review` by themselves).
 `/api/version` on both listeners carries the same `features`.
 
 ## 2. Common shapes
@@ -126,7 +132,7 @@ explains the workflow; `ait help` lists every option.
 |---|---|
 | `init` | `{"db", "schema"}` |
 | `add`, `edit` | `{"issue"}` |
-| `state` | `{"issue", "rollup": [ ... ], "released"}` — `rollup` lists containers that moved automatically; `released` is `{"session", "generation"}` when the move (`dropped`, `in_review`) freed a claim, else `null` |
+| `state` | `{"issue", "rollup": [ ... ], "released"}` — `rollup` lists containers that moved automatically (and waiting issues woken by a wake clause: `{"id", "from", "to": "ready", "woke": true, "wake": id}`; the same holds for every `rollup` list); `released` is `{"session", "generation"}` when the move (`dropped`, `in_review`) freed a claim, else `null` |
 | `version` | `{"version", "schema", "api", "mode", "features", "exe"}` (`exe`: path of the exe that answered; `remote` too in remote mode) |
 | `update --check` | `{"current", "latest", "tag", "available", "asset", "exe"}` |
 | `update`, `update --from f` | `{"updated": true, "from", "to", "new": {"version", "schema", "api"}, "source", "exe", "previous", "backup"}` (`backup`: path or null); when already up to date `{"updated": false, "current", "latest", "exe"}` |
@@ -137,9 +143,9 @@ explains the workflow; `ait help` lists every option.
 | `show` | `{"issue", "claim", "blockers", "criteria", "links", "notes", "note_count", "latest_handoff", "ready", "rollup", "approval"}` (see **Approval** below) |
 | `approvals check ID --path p ...` | `{"id", "ok", "in_use", "source", "build", "paths": [{"path", "covered", "code", "message", "entry", "match", "glob"}]}` (exit 0 when `ok`, 7 when not; see **Approval** below) |
 | `list` | `{"count", "issues": [issue + claim]}` |
-| `next` | `{"mode": "build"\|"frame", "issues": [issue]}` |
+| `next` | `{"mode": "build"\|"frame", "issues": [issue + "ranking"]}` (`ranking` is null unless the issue holds others back: see **Ranking**) |
 | `next --claim`, `claim` | `{"issue", "claim", "branch", "latest_handoff", "renewed", "taken_from"}` |
-| `next --explain ID` | `{"id", "ready", "blockers": [...], "after": [{"id", "state", "title", "claimed"}], "frame_approval"}` (`after` lists the unfinished issues it is ordered after; they never block) |
+| `next --explain ID` | `{"id", "ready", "blockers": [...], "after": [{"id", "state", "title", "claimed"}], "frame_approval", "ranking"}` (`after` lists the unfinished issues it is ordered after; they never block; `ranking`: see **Ranking**, null when it holds nothing back) |
 | `next --explain --all [--prefix P]` | `{"offered": N, "not_offered": N, "issues": [{"id", "title", "offered", "reason", "blockers": [...]}]}`: every `ready` issue by priority then order; `reason` is `"offered"` or the blocker messages joined by `; ` |
 | `heartbeat` | `{"session", "claims": [claim]}` |
 | `verify` | `{"ok", "claim"}` |
@@ -151,7 +157,7 @@ explains the workflow; `ait help` lists every option.
 | `note` | `{"note": {"id", "issue", "kind", "body", "session", "generation", "at", "at_ms"}}` |
 | `handoff` | `{"handoff"}` (saving) or `{"id", "handoff"}` (reading; `handoff` is null when there is none) |
 | `criteria` | `{"id", "criteria": [criterion], "rollup"}` |
-| `board` | `{"counts", "in_progress", "ready", "ready_split", "stale", "attention", "done_recent", "head", "generated_at", "approvals_in_use"}` (`ready_split`: see **Ready split**; `held_back_by` capped at `--limit`) |
+| `board` | `{"counts", "in_progress", "ready", "ready_split", "stale", "attention", "done_recent", "head", "generated_at", "approvals_in_use"}` (`ready_split`: see **Ready split**; `held_back_by` capped at `--limit`; `attention` items are `{"id", "title", "state", "reason", "wake"}`, dead and held wakes first; `counts` adds `dead_wakes`, `held_wakes` and `no_wake` over every blocked and decision issue) |
 | `activity` | `{"head", "events": [event]}` |
 | `overview` | see **Overview** below; with `--if-head N` and no change since, only `{"head": N, "unchanged": true}` |
 | `roadmap` | `{"releases", "milestones", "features"}`, each item with a `rollup` |
@@ -216,6 +222,24 @@ transitively), most held back first: `{"id", "title", "state", "status",
 otherwise the state with spaces (`in review`, `ready`, ...), or `missing`.
 A waiting issue counts once for each distinct head it waits on.
 
+**Wake** (`wake` on `blocked`/`decision` issues in `board` and
+`overview`; null on other issues in `overview`): `{"clause", "status"}`,
+plus `"waker", "waker_state", "waker_claimed"` for `wake: <ID> done` and
+`"date"` for `wake: YYYY-MM-DD`. `clause` is the reason's wake clause as
+ait reads it (null when there is none). `status`: `none` (no clause),
+`owner`, `pending` (the date is ahead, or the issue named is ready, in
+review or claimed), `dead` (the issue named is not ready, in review or
+claimed, so nothing is moving it), `held` (it is done or released, or the
+date has come, yet the issue still waits: it is claimed, so ait did not
+wake it).
+
+**Ranking** (`ranking` in `next` and `next --explain`): `{"holds_back",
+"rank_priority", "frame_first"}`. `holds_back` counts the unfinished issues
+that wait on this one, directly or through others, by an unmet `needs` or
+a `wake: <ID> done` clause. `rank_priority` is the priority `next` ranks it
+at: the best of its own and those it holds back. `frame_first` is true when
+it holds back more than 3, so `next --frame` offers it ahead of all others.
+
 **Overview** (`ait overview --json [--if-head N] [--limit N] [--notes-match P1,P2]`,
 `GET /api/overview?if_head=&limit=&notes_match=`). Read-only; one read
 transaction, so every number comes from the same moment.
@@ -228,7 +252,7 @@ transaction, so every number comes from the same moment.
 | `wip` | per configured limit (`in_progress`, `in_review`, `agent.<tier>`): `{"limit", "used"}` |
 | `ready_split` | see **Ready split** (`held_back_by` capped at `limit`) |
 | `next` | what `next` offers, best first, at most `limit`: `{"id", "title", "type", "state", "agent", "priority"}` |
-| `issues` | issues in `blocked`, `decision`, `in_review`, `ready`, `idea`, `planned` (grouped in that order, each state capped at `limit`, ait's order inside), then every claimed issue (live or stale) not already listed, whatever its state |
+| `issues` | each with `wake` (see **Wake**); issues in `blocked`, `decision`, `in_review`, `ready`, `idea`, `planned` (grouped in that order, each state capped at `limit`, ait's order inside), then every claimed issue (live or stale) not already listed, whatever its state |
 
 Each item of `issues`: `id`, `title`, `type`, `state`, `reason`, `parent`,
 `agent`, `priority`, `labels`, `created_at`, `updated_at`, plus
@@ -482,3 +506,14 @@ answer within `remote_reply_timeout_ms`; the command may have run),
   `show`, `ait approvals check` (feature `approval-paths`); `ait repair`
   closes merged issues left in review, with `skipped` and `merges` in its
   answer and `--repo` (feature `repair-merges`).
+  Then (2026-12-20, additive): wake clauses (feature `wake-clauses`): `wake`
+  on waiting issues in `board` and `overview`, `dead_wakes`, `held_wakes`
+  and `no_wake` in `board` counts, woken issues (`"woke": true`) in
+  `rollup` lists and in `ait repair`'s `changes`; `ranking` in `next` and
+  `next --explain` (features `blocker-ranking`, `frame-first`). `state` and
+  `add` refuse a `blocked`/`decision` reason that is only a wake clause, a
+  malformed clause, or one naming a missing issue (`INVALID_INPUT`,
+  `NOT_FOUND`).
+  Same day (feature `framed-ready`): blocker code `OPEN_CHILDREN` in
+  `next --explain`; `rollup` lists may move a framed task or bug to
+  `in_review` (and back to `planned` when a child reopens).

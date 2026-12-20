@@ -390,12 +390,7 @@ pub fn cmd_ship(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     let (shipped, rolled) = shipped;
     let mut text = format!("released {} issue(s): {}", shipped.len(), shipped.join(" "));
     for r in &rolled {
-        let _ = write!(
-            text,
-            "\n{} moved to {} (all children)",
-            s(r, "id"),
-            s(r, "to")
-        );
+        let _ = write!(text, "\n{}", change_line(r));
     }
     for w in &warnings {
         let _ = write!(text, "\nnote: {w}");
@@ -520,8 +515,58 @@ pub fn framed_hold(c: &Connection, env: &Env, p: &str) -> Result<Option<String>>
     Ok(None)
 }
 
-/// Whether `p` is a framed parent: a task or bug in idea/planned with at
-/// least one non-review child.
+/// Whether a task or bug in `state` with these non-review children counts
+/// as a framed parent:
+/// - in `idea` or `planned` with at least one child;
+/// - in `ready` with at least one framing child (see `framing_children`):
+///   it was split into children without being set to planned, so its
+///   children's work is its work (`next` does not offer it while one is
+///   open). A bug, work found while on it (`--discovered-from` it) or a
+///   follow-up that `needs` it, filed under a ready task, does not make it framed: the task is still its own
+///   work;
+/// - in `in_review` that the rollup moved there itself, so its reviews
+///   could run once its children finished.
+fn framed_in(c: &Connection, p: &str, state: &str, kids: &[(String, String)]) -> Result<bool> {
+    Ok(match state {
+        s if FRAMED_STATES.contains(&s) => !kids.is_empty(),
+        "ready" => !framing_children(c, p)?.is_empty(),
+        "in_review" => !kids.is_empty() && auto_moved(c, p)?,
+        _ => false,
+    })
+}
+
+/// The children that frame `p`: tasks (not bugs or reviews), not dropped,
+/// not found while working on it (no `discovered_from` link to it) and not
+/// waiting for it (no `needs` link to it: such a child is a follow-up).
+fn framing_children(c: &Connection, p: &str) -> Result<Vec<(String, String)>> {
+    let mut st = c.prepare(
+        "SELECT k.id, k.state FROM issues k WHERE k.parent = ?1 AND k.type = 'task'
+           AND k.state <> 'dropped'
+           AND NOT EXISTS (SELECT 1 FROM links l WHERE l.src = k.id
+                           AND l.kind IN ('discovered_from', 'needs') AND l.dst = ?1)
+         ORDER BY k.ord, k.id",
+    )?;
+    let rows = st
+        .query_map([p], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// A `ready` task or bug framed into children (see `framed_in`): its open
+/// non-review children, which `next` points to instead of offering it.
+/// Empty when it is not framed or every child finished.
+pub fn open_children(c: &Connection, p: &str) -> Result<Vec<String>> {
+    if framing_children(c, p)?.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(children(c, p)?
+        .into_iter()
+        .filter(|(_, s)| s != "dropped" && !issues::FINISHED.contains(&s.as_str()))
+        .map(|(i, s)| format!("{i} ({s})"))
+        .collect())
+}
+
+/// Whether `p` is a framed parent (see `framed_in`).
 pub fn is_framed(c: &Connection, p: &str) -> Result<bool> {
     use rusqlite::OptionalExtension;
     let row: Option<(String, String)> = c
@@ -532,9 +577,11 @@ pub fn is_framed(c: &Connection, p: &str) -> Result<bool> {
     let Some((kind, state)) = row else {
         return Ok(false);
     };
-    Ok(issues::WORK_TYPES.contains(&kind.as_str())
-        && FRAMED_STATES.contains(&state.as_str())
-        && !children(c, p)?.is_empty())
+    if !issues::WORK_TYPES.contains(&kind.as_str()) {
+        return Ok(false);
+    }
+    let kids = children(c, p)?;
+    framed_in(c, p, &state, &kids)
 }
 
 /// The move the rollup makes on parent `p` now, if any (read only).
@@ -590,15 +637,35 @@ pub fn decide(c: &Connection, env: &Env, p: &str) -> Result<Option<Move>> {
             },
         );
     }
-    if !issues::WORK_TYPES.contains(&kind.as_str()) || !all_finished {
+    if !issues::WORK_TYPES.contains(&kind.as_str()) {
         return Ok(None);
     }
+    let framed = framed_in(c, p, &state, &all)?;
+    if !all_finished {
+        // A child reopened under a parent the rollup put in review: the
+        // parent goes back to planned until its children finish again.
+        return Ok(if state == "in_review" && framed {
+            mv("planned", None)
+        } else {
+            None
+        });
+    }
     let all_released = kids.iter().all(|s| *s == "released");
-    let framed = FRAMED_STATES.contains(&state.as_str());
     // A framed parent this rollup closed is released with its children.
     let release_done = state == "done" && auto_moved(c, p)?;
     if !(framed || (all_released && release_done)) {
         return Ok(None);
+    }
+    // Children finished but its reviews wait for it to be in review: put it
+    // there (once its criteria are checked and nobody holds it), so they run.
+    let (_, reviews) = claims::open_reviews(c, p)?;
+    if framed
+        && state != "in_review"
+        && !reviews.is_empty()
+        && crate::criteria::open(c, p)?.is_empty()
+        && !live_claim(c, env, p)?
+    {
+        return Ok(mv("in_review", None));
     }
     if framed_hold(c, env, p)?.is_some() {
         return Ok(None);
@@ -662,6 +729,13 @@ fn apply(c: &Connection, env: &Env, m: &Move, after: &str) -> Result<Value> {
                      version = version + 1, updated_at = ?3 WHERE id = ?1",
                 params![p, to, env.now],
             )?;
+            if to == "in_review" {
+                // As a submission does, give back a (stale) claim.
+                c.execute(
+                    "UPDATE claims SET session = NULL, lease_until = NULL WHERE issue = ?1",
+                    [p],
+                )?;
+            }
             db::event(
                 c,
                 env,
@@ -676,6 +750,8 @@ fn apply(c: &Connection, env: &Env, m: &Move, after: &str) -> Result<Value> {
 
 /// Moves `start` and then its ancestors along while the rollup has a move
 /// for them. `after` is the issue whose change caused it.
+/// Then wakes the waiting issues whose wake clause names `after` or a
+/// parent this closed (see `wakes::wake_waiters`).
 fn settle(c: &Connection, env: &Env, start: Option<String>, after: &str) -> Result<Vec<Value>> {
     let mut changes = Vec::new();
     let mut cur = start;
@@ -686,7 +762,30 @@ fn settle(c: &Connection, env: &Env, start: Option<String>, after: &str) -> Resu
         changes.push(apply(c, env, &m, after)?);
         cur = parent_of(c, &p)?;
     }
+    let mut woken = Vec::new();
+    if crate::ids::is_id(after) {
+        woken.extend(crate::wakes::wake_waiters(c, env, after)?);
+    }
+    for ch in &changes {
+        if let Some(id) = ch["id"].as_str() {
+            woken.extend(crate::wakes::wake_waiters(c, env, id)?);
+        }
+    }
+    changes.extend(woken);
     Ok(changes)
+}
+
+/// One text line for a change made by the rollup or a wake clause.
+pub fn change_line(r: &Value) -> String {
+    if r["woke"] == true {
+        format!(
+            "{} woke and is ready ({} is done, as its wake clause said)",
+            s(r, "id"),
+            s(r, "wake")
+        )
+    } else {
+        format!("{} moved to {} (all children)", s(r, "id"), s(r, "to"))
+    }
 }
 
 /// Runs the rollup on `id` itself and then its ancestors (after a change
@@ -844,6 +943,29 @@ fn repair_pass(
     };
     for p in parents {
         changes.extend(settle(c, env, Some(p.clone()), "repair")?);
+    }
+    // Third: wake waiting issues whose `wake: <ID> done` already held.
+    let finished: Vec<String> = {
+        let mut st = c.prepare(
+            "SELECT DISTINCT i.reason FROM issues i
+             WHERE i.state IN ('blocked', 'decision') AND i.reason LIKE '%wake:%'",
+        )?;
+        let reasons: Vec<Option<String>> = st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut ids: Vec<String> = reasons
+            .iter()
+            .filter_map(|r| match crate::wakes::of(r.as_deref()) {
+                Some(crate::wakes::Wake::Issue(id)) => Some(id),
+                _ => None,
+            })
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    for id in finished {
+        changes.extend(crate::wakes::wake_waiters(c, env, &id)?);
     }
     Ok((changes, skipped))
 }
