@@ -231,11 +231,22 @@ in review, done and released.
   live claim on it). Its summary lists the children, a `done` activity entry
   with `"auto": true` records it, and every issue that `needs` it becomes
   offerable in the same transaction. When every child is released it is
-  released too. A parent whose children are all dropped stays as it is, and
-  a `ready` (or claimed) parent is its own work and is never closed for it.
+  released too. A parent whose children are all dropped stays as it is.
   `next --explain` on an issue held by such a parent adds a `FRAMED_PARENT`
   blocker naming the open children; `ait repair` closes parents left behind
   by older versions.
+- *Framed while still `ready`:* a `ready` task or bug with at least one
+  child task (not dropped, not filed `--discovered-from` it, not one that
+  `needs` it) was framed without being set to `planned`. It counts as a
+  framed parent: `next` does not offer it while a child is open
+  (`next --explain` says `OPEN_CHILDREN` and names them), and it closes as
+  above. A bug, found work or a follow-up filed under a ready task leaves
+  the task its own work, as before; so does a live claim on it.
+- *Framed parents with reviews:* once its children finish (criteria
+  checked, nobody holding it), a framed parent with open review issues moves
+  to `in_review` by itself (`"auto": true`), so its reviews become
+  claimable; when they are done it closes. If a child is reopened meanwhile
+  it goes back to `planned`.
 - *Merged but still in review:* when a merge carrying an issue's trailer
   reaches the main branch some other way than the usual close (for example
   a manual publish), `ait repair` closes it. A merge that is reverted on the

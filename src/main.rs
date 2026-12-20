@@ -189,6 +189,7 @@ pub const FEATURES: &[&str] = &[
     "wake-clauses",
     "blocker-ranking",
     "frame-first",
+    "framed-ready",
 ];
 
 /// Runs one command. Also used by the dashboard, so its writes pass the

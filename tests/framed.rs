@@ -342,3 +342,108 @@ fn check_git_still_flags_a_framed_parent_whose_child_is_unmerged() {
         "{got:?}"
     );
 }
+
+/// FUN-17-00 (2026-12-20): framed into task children while it stayed
+/// `ready`, with a review child. It must not be offered, must not hold its
+/// review back forever, and must close once its children and review are
+/// done.
+#[test]
+fn a_ready_parent_framed_into_tasks_is_not_offered_and_closes_through_review() {
+    let t = T::new("framed-ready-tasks");
+    t.ok(None, &["add", "CORE", "build beyond mend"]); // CORE-1-00
+    t.ok(
+        None,
+        &[
+            "add",
+            "CORE",
+            "review it",
+            "--type",
+            "review",
+            "--parent",
+            "CORE-1-00",
+        ],
+    ); // CORE-1-01
+    t.ok(None, &["add", "CORE", "data", "--parent", "CORE-1-00"]); // CORE-1-02
+    t.ok(None, &["add", "CORE", "pages", "--parent", "CORE-1-00"]); // CORE-1-03
+    t.ok(None, &["add", "APP", "uses it"]); // APP-1-00
+    t.ok(None, &["link", "APP-1-00", "needs", "CORE-1-00"]);
+
+    // Not offered while its children are open; explain says where the work is.
+    assert_eq!(next_ids(&t), ["CORE-1-02", "CORE-1-03"]);
+    let v = t.ok(None, &["next", "--explain", "CORE-1-00"]);
+    assert_eq!(v["blockers"][0]["code"], "OPEN_CHILDREN", "{v}");
+    let v = t.ok(None, &["next", "--explain", "APP-1-00"]);
+    assert!(v.to_string().contains("FRAMED_PARENT"), "{v}");
+
+    finish(&t, "a1", "CORE-1-02");
+    assert_eq!(state(&t, "CORE-1-00"), "ready");
+    // The last child: the parent goes to review so its review can run.
+    let v = finish(&t, "a1", "CORE-1-03");
+    assert_eq!(v["rollup"][0]["to"], "in_review", "{v}");
+    assert_eq!(state(&t, "CORE-1-00"), "in_review");
+    assert_eq!(next_ids(&t), ["CORE-1-01"]);
+    // The review passes: the parent closes and frees what needs it.
+    let v = finish(&t, "r1", "CORE-1-01");
+    assert_eq!(v["rollup"][0]["id"], "CORE-1-00", "{v}");
+    assert_eq!(v["rollup"][0]["to"], "done");
+    assert_eq!(next_ids(&t), ["APP-1-00"]);
+}
+
+#[test]
+fn a_child_reopened_under_an_auto_reviewed_parent_sends_it_back_to_planned() {
+    let t = T::new("framed-ready-reopen");
+    t.ok(None, &["add", "CORE", "job"]); // CORE-1-00
+    t.ok(
+        None,
+        &[
+            "add",
+            "CORE",
+            "review",
+            "--type",
+            "review",
+            "--parent",
+            "CORE-1-00",
+        ],
+    ); // CORE-1-01
+    t.ok(None, &["add", "CORE", "part", "--parent", "CORE-1-00"]); // CORE-1-02
+    finish(&t, "a1", "CORE-1-02");
+    assert_eq!(state(&t, "CORE-1-00"), "in_review");
+    t.ok(
+        Some("a1"),
+        &["reopen", "CORE-1-02", "--reason", "missed a case"],
+    );
+    assert_eq!(state(&t, "CORE-1-00"), "planned");
+}
+
+#[test]
+fn a_ready_task_with_a_follow_up_or_found_work_stays_its_own_work() {
+    let t = T::new("framed-ready-own");
+    t.ok(None, &["add", "CORE", "task"]); // CORE-1-00
+    t.ok(
+        None,
+        &[
+            "add",
+            "CORE",
+            "found",
+            "--parent",
+            "CORE-1-00",
+            "--discovered-from",
+            "CORE-1-00",
+        ],
+    ); // CORE-1-01
+    t.ok(
+        None,
+        &[
+            "add",
+            "CORE",
+            "follow-up",
+            "--parent",
+            "CORE-1-00",
+            "--needs",
+            "CORE-1-00",
+        ],
+    ); // CORE-1-02
+    assert_eq!(next_ids(&t), ["CORE-1-00", "CORE-1-01"]);
+    finish(&t, "a1", "CORE-1-01");
+    assert_eq!(state(&t, "CORE-1-00"), "ready");
+}

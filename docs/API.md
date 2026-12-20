@@ -35,7 +35,9 @@ when present: `overview` (the `overview` command and `/api/overview`),
 clauses are read: `wake` on waiting issues in `board` and `overview`, woken
 issues in `rollup` lists), `blocker-ranking` (`ranking` in `next` and
 `next --explain`) and `frame-first` (`next --frame` frames an issue holding
-back more than 3 first).
+back more than 3 first) and `framed-ready` (a `ready` task framed into
+child tasks counts as a framed parent; blocker code `OPEN_CHILDREN`; framed
+parents with open reviews move to `in_review` by themselves).
 `/api/version` on both listeners carries the same `features`.
 
 ## 2. Common shapes
@@ -512,3 +514,6 @@ answer within `remote_reply_timeout_ms`; the command may have run),
   `add` refuse a `blocked`/`decision` reason that is only a wake clause, a
   malformed clause, or one naming a missing issue (`INVALID_INPUT`,
   `NOT_FOUND`).
+  Same day (feature `framed-ready`): blocker code `OPEN_CHILDREN` in
+  `next --explain`; `rollup` lists may move a framed task or bug to
+  `in_review` (and back to `planned` when a child reopens).

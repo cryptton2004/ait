@@ -205,6 +205,18 @@ pub fn blockers(c: &Connection, env: &Env, ap: &Approvals, id: &str) -> Result<V
             out.push(json!({"code": "FRAMED_PARENT", "message": msg, "id": dst}));
         }
     }
+    if state == "ready" && crate::issues::WORK_TYPES.contains(&kind.as_str()) {
+        let open = crate::roadmap::open_children(c, id)?;
+        if !open.is_empty() {
+            out.push(json!({
+                "code": "OPEN_CHILDREN",
+                "message": format!(
+                    "it is framed into child issues and closes by itself when they finish; work on them instead: {}",
+                    open.join(", ")
+                ),
+            }));
+        }
+    }
     if let Some(w) = wip_block(c, env, id)? {
         out.push(json!({"code": "WIP_LIMIT", "message": w}));
     }
@@ -401,6 +413,15 @@ pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result
                WHERE l.src = i.id AND l.kind = 'needs' AND NEED_UNMET)
            AND (i.type <> 'review' OR EXISTS (
                SELECT 1 FROM issues p WHERE p.id = i.parent AND p.state = 'in_review'))
+           AND (i.type NOT IN ('task', 'bug')
+                OR NOT EXISTS (
+                    SELECT 1 FROM issues k WHERE k.parent = i.id AND k.type = 'task'
+                      AND k.state <> 'dropped'
+                      AND NOT EXISTS (SELECT 1 FROM links dl WHERE dl.src = k.id
+                                      AND dl.kind IN ('discovered_from', 'needs') AND dl.dst = i.id))
+                OR NOT EXISTS (
+                    SELECT 1 FROM issues k WHERE k.parent = i.id AND k.type <> 'review'
+                      AND k.state NOT IN ('done', 'released', 'dropped')))
            AND (c.session IS NULL OR (?1 AND c.lease_until <= ?2))
          ORDER BY i.priority, i.ord, i.id"
     };
