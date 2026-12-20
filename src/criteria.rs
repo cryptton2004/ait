@@ -242,12 +242,7 @@ pub fn cmd_criteria(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     })?;
     let mut text = render(&id, &rows);
     for r in &rolled {
-        let _ = write!(
-            text,
-            "\n{} moved to {} (all children)",
-            s(r, "id"),
-            s(r, "to")
-        );
+        let _ = write!(text, "\n{}", crate::roadmap::change_line(r));
     }
     Ok(Output::new(
         json!({"id": id, "criteria": rows, "rollup": rolled}),

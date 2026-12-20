@@ -390,12 +390,7 @@ pub fn cmd_ship(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     let (shipped, rolled) = shipped;
     let mut text = format!("released {} issue(s): {}", shipped.len(), shipped.join(" "));
     for r in &rolled {
-        let _ = write!(
-            text,
-            "\n{} moved to {} (all children)",
-            s(r, "id"),
-            s(r, "to")
-        );
+        let _ = write!(text, "\n{}", change_line(r));
     }
     for w in &warnings {
         let _ = write!(text, "\nnote: {w}");
@@ -676,6 +671,8 @@ fn apply(c: &Connection, env: &Env, m: &Move, after: &str) -> Result<Value> {
 
 /// Moves `start` and then its ancestors along while the rollup has a move
 /// for them. `after` is the issue whose change caused it.
+/// Then wakes the waiting issues whose wake clause names `after` or a
+/// parent this closed (see `wakes::wake_waiters`).
 fn settle(c: &Connection, env: &Env, start: Option<String>, after: &str) -> Result<Vec<Value>> {
     let mut changes = Vec::new();
     let mut cur = start;
@@ -686,7 +683,30 @@ fn settle(c: &Connection, env: &Env, start: Option<String>, after: &str) -> Resu
         changes.push(apply(c, env, &m, after)?);
         cur = parent_of(c, &p)?;
     }
+    let mut woken = Vec::new();
+    if crate::ids::is_id(after) {
+        woken.extend(crate::wakes::wake_waiters(c, env, after)?);
+    }
+    for ch in &changes {
+        if let Some(id) = ch["id"].as_str() {
+            woken.extend(crate::wakes::wake_waiters(c, env, id)?);
+        }
+    }
+    changes.extend(woken);
     Ok(changes)
+}
+
+/// One text line for a change made by the rollup or a wake clause.
+pub fn change_line(r: &Value) -> String {
+    if r["woke"] == true {
+        format!(
+            "{} woke and is ready ({} is done, as its wake clause said)",
+            s(r, "id"),
+            s(r, "wake")
+        )
+    } else {
+        format!("{} moved to {} (all children)", s(r, "id"), s(r, "to"))
+    }
 }
 
 /// Runs the rollup on `id` itself and then its ancestors (after a change
@@ -844,6 +864,29 @@ fn repair_pass(
     };
     for p in parents {
         changes.extend(settle(c, env, Some(p.clone()), "repair")?);
+    }
+    // Third: wake waiting issues whose `wake: <ID> done` already held.
+    let finished: Vec<String> = {
+        let mut st = c.prepare(
+            "SELECT DISTINCT i.reason FROM issues i
+             WHERE i.state IN ('blocked', 'decision') AND i.reason LIKE '%wake:%'",
+        )?;
+        let reasons: Vec<Option<String>> = st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut ids: Vec<String> = reasons
+            .iter()
+            .filter_map(|r| match crate::wakes::of(r.as_deref()) {
+                Some(crate::wakes::Wake::Issue(id)) => Some(id),
+                _ => None,
+            })
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    for id in finished {
+        changes.extend(crate::wakes::wake_waiters(c, env, &id)?);
     }
     Ok((changes, skipped))
 }

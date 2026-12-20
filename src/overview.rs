@@ -270,6 +270,11 @@ pub fn overview_json(
             "criteria": criteria_counts(c, &id)?,
             "reviews": reviews(c, &id)?,
             "notes": matched_notes(c, &id, prefixes)?,
+            "wake": if matches!(s(&v, "state"), "blocked" | "decision") {
+                crate::wakes::status(c, env, v["reason"].as_str())?
+            } else {
+                Value::Null
+            },
         }));
     }
 

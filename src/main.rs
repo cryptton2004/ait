@@ -35,6 +35,7 @@ mod time;
 mod tls;
 mod update;
 mod waiting;
+mod wakes;
 mod workers;
 
 use args::Args;
@@ -185,6 +186,9 @@ pub const FEATURES: &[&str] = &[
     "ready-split",
     "approval-paths",
     "repair-merges",
+    "wake-clauses",
+    "blocker-ranking",
+    "frame-first",
 ];
 
 /// Runs one command. Also used by the dashboard, so its writes pass the

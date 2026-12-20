@@ -106,6 +106,9 @@ ait for agents - the whole workflow
    The issue's agent/agent_model/effort/reviewer fields say who should do it.
    Planning order: ait link B needs A  when B builds on A (B waits for A);
    ait link B after A  when A should only come first (B is offered once A is taken).
+   Stuck on something else? ait state <ID> blocked --reason \"why. wake: <ID2> done\" --gen GEN
+   (why first; end with wake: <ID> done, wake: YYYY-MM-DD or wake: owner).
+   It goes back to ready by itself when <ID2> is done, if nobody holds it.
 5. Found new work?  ait add <PREFIX> \"title\" --discovered-from <ID> --body \"...\"
    A defect: add --type bug (it works like a task). Tag with --labels a,b.
    If the reply lists possible_duplicates, check them; if one matches, drop yours:

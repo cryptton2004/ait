@@ -830,6 +830,7 @@ pub fn cmd_add(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
         ));
     }
     let issue = db::write(c, |c| {
+        crate::wakes::check_reason(c, state, reason, None)?;
         let after = a.opt("after").map(|x| resolve(c, x)).transpose()?;
         let parent = a.opt("parent").map(|x| resolve(c, x)).transpose()?;
         let release = a.opt("release").map(|x| resolve(c, x)).transpose()?;
@@ -1165,6 +1166,7 @@ pub fn cmd_state(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     let issue = db::write(c, |c| {
         let id = resolve(c, input)?;
         claims::guard_write(c, env, &id, force, want)?;
+        crate::wakes::check_reason(c, state, reason, Some(&id))?;
         let from = state_of(c, &id)?;
         if FINISHED.contains(&from.as_str()) && !force {
             return Err(AitError::new(
@@ -1200,12 +1202,7 @@ pub fn cmd_state(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
         let _ = write!(text, "; claim of {} released", s(r, "session"));
     }
     for r in &rolled {
-        let _ = write!(
-            text,
-            "\n{} moved to {} (all children)",
-            s(r, "id"),
-            s(r, "to")
-        );
+        let _ = write!(text, "\n{}", crate::roadmap::change_line(r));
     }
     Ok(Output::new(
         json!({ "issue": issue, "rollup": rolled, "released": released }),
