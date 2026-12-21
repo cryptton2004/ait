@@ -396,17 +396,18 @@ pub struct Pick {
     pub kind: Option<String>,
 }
 
-/// Issues `next` would offer, best first (priority, then order, then id).
+/// Issues `next` would offer, best first (ranked priority, then the `after`
+/// rule, then order, then id).
 /// Build mode: `ready`, every need done, build-approved, unclaimed.
 /// Frame mode: `idea`/`planned`, frame-approved, unclaimed.
 pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result<Vec<String>> {
     let sql = if p.frame {
-        "SELECT i.id, i.agent, i.priority, i.type FROM issues i LEFT JOIN claims c ON c.issue = i.id
+        "SELECT i.id, i.agent, i.priority, i.type, i.ord FROM issues i LEFT JOIN claims c ON c.issue = i.id
          WHERE i.state IN ('idea', 'planned')
            AND (c.session IS NULL OR (?1 AND c.lease_until <= ?2))
          ORDER BY i.priority, i.ord, i.id"
     } else {
-        "SELECT i.id, i.agent, i.priority, i.type FROM issues i LEFT JOIN claims c ON c.issue = i.id
+        "SELECT i.id, i.agent, i.priority, i.type, i.ord FROM issues i LEFT JOIN claims c ON c.issue = i.id
          WHERE i.state = 'ready'
            AND NOT EXISTS (
                SELECT 1 FROM links l LEFT JOIN issues d ON d.id = l.dst
@@ -427,10 +428,10 @@ pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result
     };
     let sql = sql.replace("NEED_UNMET", &issues::need_unmet_sql());
     let mut st = c.prepare(&sql)?;
-    type Row = (String, Option<String>, String, String);
+    type Row = (String, Option<String>, String, String, i64);
     let rows: Vec<Row> = st
         .query_map(params![p.include_stale, env.now], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let t = today(env);
@@ -448,9 +449,9 @@ pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result
     } else {
         after_waits(c)?
     };
-    let mut ids: Vec<(String, String)> = rows
+    let mut ids: Vec<(String, String, i64)> = rows
         .into_iter()
-        .filter(|(id, agent, prio, kind)| {
+        .filter(|(id, agent, prio, kind, _)| {
             (p.frame
                 || p.kind.is_some()
                 || crate::issues::WORK_TYPES.contains(&kind.as_str())
@@ -464,7 +465,7 @@ pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result
                 && (p.frame || agent.as_ref().is_none_or(|a| !full_tiers.contains(a)))
                 && ap.check(id, t, scope).ok()
         })
-        .map(|r| (r.0, r.2))
+        .map(|r| (r.0, r.2, r.4))
         .collect();
     let holds = crate::wakes::holds(c)?;
     let held = |id: &String| holds.get(id).map_or(0, |h| h.count);
@@ -483,8 +484,9 @@ pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result
     // `after` links only order work: within one priority, an issue with an
     // unfinished earlier issue goes behind those without one, and the fewer
     // earlier issues are left the sooner it comes. Priority still wins.
-    // Then the more an issue holds back, the sooner it comes. The sort is
-    // stable, so the usual order holds within each group.
+    // Then the owner's manual order (`ord`, set by `move` and the board)
+    // decides, then the id. How much an issue holds back only lifts its
+    // priority; it does not reorder issues within one.
     ids.sort_by(|a, b| {
         let (ja, jb) = (jump(&a.0), jump(&b.0));
         jb.cmp(&ja)
@@ -497,7 +499,8 @@ pub fn candidates(c: &Connection, env: &Env, ap: &Approvals, p: &Pick) -> Result
             })
             .then_with(|| prio(&a.0, &a.1).cmp(&prio(&b.0, &b.1)))
             .then_with(|| w(&a.0).cmp(&w(&b.0)))
-            .then_with(|| held(&b.0).cmp(&held(&a.0)))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.0.cmp(&b.0))
     });
     Ok(ids.into_iter().map(|x| x.0).collect())
 }

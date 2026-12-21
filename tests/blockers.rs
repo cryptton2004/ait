@@ -283,7 +283,7 @@ fn the_board_flags_dead_wakes_first() {
 }
 
 #[test]
-fn next_ranks_blockers_up_by_what_they_hold_back() {
+fn next_shows_what_blockers_hold_back_but_keeps_the_manual_order() {
     let t = T::new("rank-blockers");
     t.ok_at(None, T0, &["add", "CORE", "plain first"]); // CORE-1-00
     t.ok_at(None, T0, &["add", "CORE", "small blocker"]); // CORE-1-01
@@ -295,12 +295,14 @@ fn next_ranks_blockers_up_by_what_they_hold_back() {
     t.ok_at(None, T0, &["link", "CORE-1-04", "needs", "CORE-1-02"]);
     // Through a chain: w3 needs w2 needs the big blocker.
     t.ok_at(None, T0, &["link", "CORE-1-05", "needs", "CORE-1-04"]);
+    // All P2: the manual order decides, whatever each holds back.
     let v = t.ok_at(None, T0, &["next"]);
-    assert_eq!(ids(&v), ["CORE-1-02", "CORE-1-01", "CORE-1-00"]);
-    assert_eq!(v["issues"][0]["ranking"]["holds_back"], 2);
-    assert!(v["issues"][2]["ranking"].is_null());
+    assert_eq!(ids(&v), ["CORE-1-00", "CORE-1-01", "CORE-1-02"]);
+    assert!(v["issues"][0]["ranking"].is_null());
+    assert_eq!(v["issues"][1]["ranking"]["holds_back"], 1);
+    assert_eq!(v["issues"][2]["ranking"]["holds_back"], 2);
 
-    // A wake clause counts as holding back, too.
+    // A wake clause counts as holding back, too; still shown, not sorted on.
     t.ok_at(None, T0, &["add", "CORE", "wake waiter"]); // CORE-1-06
     t.ok_at(None, T0, &["add", "CORE", "wake waiter 2"]); // CORE-1-07
     for w in ["CORE-1-06", "CORE-1-07"] {
@@ -311,8 +313,55 @@ fn next_ranks_blockers_up_by_what_they_hold_back() {
         );
     }
     let v = t.ok_at(None, T0, &["next"]);
-    assert_eq!(ids(&v), ["CORE-1-01", "CORE-1-02", "CORE-1-00"]);
-    assert_eq!(v["issues"][0]["ranking"]["holds_back"], 3);
+    assert_eq!(ids(&v), ["CORE-1-00", "CORE-1-01", "CORE-1-02"]);
+    assert_eq!(v["issues"][1]["ranking"]["holds_back"], 3);
+}
+
+#[test]
+fn the_manual_order_beats_what_an_issue_holds_back_within_a_priority() {
+    let t = T::new("rank-manual-order");
+    t.ok_at(None, T0, &["add", "CORE", "B blocker", "--priority", "P1"]); // CORE-1-00
+    t.ok_at(None, T0, &["add", "CORE", "A moved up", "--priority", "P1"]); // CORE-1-01
+    for _ in 0..5 {
+        t.ok_at(None, T0, &["add", "CORE", "waiter", "--priority", "P1"]);
+    }
+    for n in 2..7 {
+        let w = format!("CORE-1-{n:02}");
+        t.ok_at(None, T0, &["link", &w, "needs", "CORE-1-00"]);
+    }
+    t.ok_at(None, T0, &["move", "CORE-1-01", "--top"]);
+    let v = t.ok_at(None, T0, &["next"]);
+    assert_eq!(ids(&v), ["CORE-1-01", "CORE-1-00"]);
+    assert!(v["issues"][0]["ranking"].is_null());
+    assert_eq!(v["issues"][1]["ranking"]["holds_back"], 5);
+    assert_eq!(v["issues"][1]["ranking"]["rank_priority"], "P1");
+    // `next --claim` follows the same order.
+    assert_eq!(
+        id(&t.ok_at(Some("a1"), T0, &["next", "--claim"])),
+        "CORE-1-01"
+    );
+}
+
+#[test]
+fn an_issue_ranked_up_sits_by_its_order_among_that_priority() {
+    let t = T::new("rank-inherited-order");
+    t.ok_at(None, T0, &["add", "CORE", "p1 first", "--priority", "P1"]); // CORE-1-00
+    t.ok_at(None, T0, &["add", "CORE", "p3 blocker", "--priority", "P3"]); // CORE-1-01
+    t.ok_at(None, T0, &["add", "CORE", "p1 last", "--priority", "P1"]); // CORE-1-02
+    t.ok_at(None, T0, &["add", "CORE", "p1 waiter", "--priority", "P1"]); // CORE-1-03
+    t.ok_at(None, T0, &["link", "CORE-1-03", "needs", "CORE-1-01"]);
+    // Ranked as a P1, the P3 sits by its own order: between the two P1s,
+    // not after both of them (the base list sorts by its own P3).
+    let v = t.ok_at(None, T0, &["next"]);
+    assert_eq!(ids(&v), ["CORE-1-00", "CORE-1-01", "CORE-1-02"]);
+    assert_eq!(v["issues"][1]["ranking"]["rank_priority"], "P1");
+    // Moving it to the top puts it first; moving it last puts it last.
+    t.ok_at(None, T0, &["move", "CORE-1-01", "--top"]);
+    let v = t.ok_at(None, T0, &["next"]);
+    assert_eq!(ids(&v), ["CORE-1-01", "CORE-1-00", "CORE-1-02"]);
+    t.ok_at(None, T0, &["move", "CORE-1-01", "--bottom"]);
+    let v = t.ok_at(None, T0, &["next"]);
+    assert_eq!(ids(&v), ["CORE-1-00", "CORE-1-02", "CORE-1-01"]);
 }
 
 #[test]

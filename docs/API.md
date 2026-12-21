@@ -236,9 +236,12 @@ wake it).
 **Ranking** (`ranking` in `next` and `next --explain`): `{"holds_back",
 "rank_priority", "frame_first"}`. `holds_back` counts the unfinished issues
 that wait on this one, directly or through others, by an unmet `needs` or
-a `wake: <ID> done` clause. `rank_priority` is the priority `next` ranks it
-at: the best of its own and those it holds back. `frame_first` is true when
-it holds back more than 3, so `next --frame` offers it ahead of all others.
+a `wake: <ID> done` clause; it is information and does not reorder issues
+within a priority, where the manual order (`move`) decides. `rank_priority`
+is the priority `next` ranks it at: the best of its own and those it holds
+back. `frame_first` is true when it holds back more than 3, so
+`next --frame` offers it ahead of all others (the one place the count
+overrides the manual order).
 
 **Overview** (`ait overview --json [--if-head N] [--limit N] [--notes-match P1,P2]`,
 `GET /api/overview?if_head=&limit=&notes_match=`). Read-only; one read

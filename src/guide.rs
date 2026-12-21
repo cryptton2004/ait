@@ -96,6 +96,9 @@ ait for agents - the whole workflow
    issue\" (an unfinished needs), and name the issues holding the most back
    (\"CORE-9-03 (in progress) holds back 22\"). `ait next --explain --all` gives
    every ready issue's reason in one call.
+   Order: priority first (an issue others wait on counts at their best
+   priority), then the order set by `ait move`; `[holds back N]` is for
+   information only.
 3. Resume:       ait show <ID> --json   (issue, links, claim, handoff, notes)
 4. While working:
    ait note <ID> \"decision / dead end / progress\" --gen GEN
