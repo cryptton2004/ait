@@ -18,6 +18,12 @@ use std::time::{Duration, Instant};
 /// SHA-256 of tests/fixtures/test-only-cert.pem.
 const FP: &str = "5ce167cbe56f133d87a5513e8c77ca54866a7cec26750d7c49b327a4077080dc";
 
+/// Deprecated only for lacking post-quantum key exchange; see src/tls.rs.
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -431,14 +437,12 @@ fn a_host_that_stops_answering_after_the_request_is_remote_timeout() {
             .unwrap();
     let key = PrivateKeyDer::from_pem_file(fixture("test-only-key.pem")).unwrap();
     let cfg = Arc::new(
-        rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .unwrap(),
+        rustls::ServerConfig::builder_with_provider(Arc::new(ring_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap(),
     );
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -714,7 +718,7 @@ impl ServerCertVerifier for AnyCert {
 
 /// One raw HTTPS request; returns (status, JSON body).
 fn raw(port: u16, request: &str) -> (u16, Value) {
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = ring_provider();
     let algs = provider.signature_verification_algorithms;
     let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
