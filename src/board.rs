@@ -136,6 +136,7 @@ pub fn board_json(c: &Connection, env: &Env, per: i64) -> Result<Value> {
         "ready": ready,
         "ready_split": split,
         "done_recent": done_recent,
+        "backup_error": crate::backup::last_error(c, env)?,
     }))
 }
 
@@ -156,6 +157,13 @@ fn render_board(v: &Value, now: i64) -> String {
             "wakes: {} dead (nothing is moving the issue they wait for), {} held (the wait is over but the issue still waits)",
             n("dead_wakes"),
             n("held_wakes")
+        );
+    }
+    if !v["backup_error"].is_null() {
+        let _ = writeln!(
+            out,
+            "BACKUP FAILED: {}",
+            line(s(&v["backup_error"], "message"), 200)
         );
     }
     let more = |shown: usize, total: i64| -> String {

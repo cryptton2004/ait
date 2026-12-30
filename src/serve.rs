@@ -149,24 +149,6 @@ struct Server {
     lan: bool,
 }
 
-/// A random per-start token (std's randomly seeded hasher; no extra crate).
-fn new_token() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let mut out = String::new();
-    for i in 0..2_u64 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u64(i);
-        h.write_u128(nanos);
-        h.write_u32(std::process::id());
-        out.push_str(&format!("{:016x}", h.finish()));
-    }
-    out
-}
-
 pub fn cmd_serve(_c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     a.expect(&["port", "read-only", "lan", "lan-port", "bind"], 0)?;
     let port = match a.opt_i64("port")? {
@@ -194,7 +176,8 @@ pub fn cmd_serve(_c: &Connection, env: &Env, a: &Args) -> Result<Output> {
     let actual = listener.local_addr()?.port();
     let server = Arc::new(Server {
         port: actual,
-        token: new_token(),
+        // 128 bits from the operating system's secure random source.
+        token: crate::tls::random_hex(16)?,
         writable: !a.flag("read-only"),
         lan: lan.is_some(),
     });
@@ -706,20 +689,49 @@ impl Request {
     }
 }
 
-/// Reads one request: the head (at most 16 KB) and a body of
-/// `Content-Length` bytes (at most `max_body`). `Err` means a bad request.
-pub(crate) fn read_request(
-    s: &mut impl Read,
-    max_body: usize,
-) -> std::io::Result<std::result::Result<Request, String>> {
-    read_request_for(s, |_| max_body)
+/// A request whose head was read but whose body may still be on the wire,
+/// so a caller can refuse it before taking its data.
+pub(crate) struct Pending {
+    pub req: Request,
+    /// What `Content-Length` announces.
+    pub len: usize,
+    /// Body bytes that arrived together with the head.
+    early: Vec<u8>,
 }
 
-/// Like `read_request`, with the body limit chosen by the request target.
-fn read_request_for(
+impl Pending {
+    /// Reads the body (at most `max_body` bytes). `Err` means a bad request.
+    pub fn read_body(
+        self,
+        s: &mut impl Read,
+        max_body: usize,
+    ) -> std::io::Result<std::result::Result<Request, String>> {
+        let Pending {
+            mut req,
+            len,
+            early: mut body,
+        } = self;
+        if len > max_body {
+            return Ok(Err("request body too large".to_string()));
+        }
+        let mut chunk = [0u8; 8192];
+        while body.len() < len {
+            let n = s.read(&mut chunk)?;
+            if n == 0 {
+                return Ok(Err("incomplete request body".to_string()));
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body.truncate(len);
+        req.body = body;
+        Ok(Ok(req))
+    }
+}
+
+/// Reads the head of one request (at most 16 KB). `Err` means a bad request.
+pub(crate) fn read_head(
     s: &mut impl Read,
-    max_body: impl Fn(&str) -> usize,
-) -> std::io::Result<std::result::Result<Request, String>> {
+) -> std::io::Result<std::result::Result<Pending, String>> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 8192];
     let head_end = loop {
@@ -754,24 +766,31 @@ fn read_request_for(
         .transpose()
         .map_err(|_| std::io::Error::other("bad Content-Length"))?
         .unwrap_or(0);
-    if len > max_body(&target) {
-        return Ok(Err("request body too large".to_string()));
-    }
-    let mut body: Vec<u8> = buf[head_end + 4..].to_vec();
-    while body.len() < len {
-        let n = s.read(&mut chunk)?;
-        if n == 0 {
-            return Ok(Err("incomplete request body".to_string()));
-        }
-        body.extend_from_slice(&chunk[..n]);
-    }
-    body.truncate(len);
-    Ok(Ok(Request {
-        method,
-        target,
-        headers,
-        body,
+    Ok(Ok(Pending {
+        req: Request {
+            method,
+            target,
+            headers,
+            body: Vec::new(),
+        },
+        len,
+        early: buf[head_end + 4..].to_vec(),
     }))
+}
+
+/// Reads one whole dashboard request, with the body limit of its target.
+fn read_request(s: &mut impl Read) -> std::io::Result<std::result::Result<Request, String>> {
+    match read_head(s)? {
+        Ok(p) => {
+            let max = if p.req.target == "/api/update/upload" {
+                MAX_UPLOAD
+            } else {
+                MAX_BODY
+            };
+            p.read_body(s, max)
+        }
+        Err(m) => Ok(Err(m)),
+    }
 }
 
 fn handle(mut s: TcpStream, base: &Env, srv: &Server) -> std::io::Result<()> {
@@ -788,13 +807,7 @@ fn handle(mut s: TcpStream, base: &Env, srv: &Server) -> std::io::Result<()> {
     CORS.with(|c| *c.borrow_mut() = frame);
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
     s.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let req = match read_request_for(&mut s, |t| {
-        if t == "/api/update/upload" {
-            MAX_UPLOAD
-        } else {
-            MAX_BODY
-        }
-    }) {
+    let req = match read_request(&mut s) {
         Ok(Ok(r)) => r,
         Ok(Err(m)) => return deny(&mut s, "400 Bad Request", "BAD_REQUEST", &m),
         Err(e) => return deny(&mut s, "400 Bad Request", "BAD_REQUEST", &e.to_string()),
@@ -1367,5 +1380,11 @@ fn issues_view(c: &Connection, env: &Env) -> Result<Value> {
         .iter()
         .map(|(k, m)| (k.clone(), json!(m)))
         .collect();
-    Ok(json!({"issues": rows, "head": board::head(c)?, "wip": wip, "agent_tiers": tiers}))
+    Ok(json!({
+        "issues": rows,
+        "head": board::head(c)?,
+        "wip": wip,
+        "agent_tiers": tiers,
+        "backup_error": crate::backup::last_error(c, env)?,
+    }))
 }

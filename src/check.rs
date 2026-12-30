@@ -617,7 +617,19 @@ pub fn cmd_check(c: &Connection, env: &Env, a: &Args) -> Result<Output> {
         repo,
         approvals: true,
     };
-    let (problems, n) = db::read(c, |c| run_checks(c, env, &opt))?;
+    let (mut problems, n) = db::read(c, |c| run_checks(c, env, &opt))?;
+    let failed = crate::backup::last_error(c, env)?;
+    if !failed.is_null() {
+        problems.push(problem(
+            "BACKUP",
+            None,
+            format!(
+                "the last backup failed ({}): {}",
+                s(&failed, "at"),
+                s(&failed, "message")
+            ),
+        ));
+    }
     let ok = problems.is_empty();
     let mut text = if ok {
         format!("ok: {n} issues, no problems")

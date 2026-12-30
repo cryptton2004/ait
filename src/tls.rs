@@ -15,8 +15,16 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+/// The one place that names rustls' ring backend. rustls 0.23.48 marks it
+/// deprecated because it has no post-quantum key exchange, not because it is
+/// unsafe. The alternative, `aws-lc-rs`, is ruled out by AGENTS.md section 6.
+#[allow(deprecated)]
+fn ring_provider() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(ring_provider())
 }
 
 /// SHA-256 (ring's, through the TLS 1.3 cipher suite's hash).
@@ -34,7 +42,7 @@ pub fn hex(b: &[u8]) -> String {
 /// `n` bytes from the operating system's secure random source, as hex.
 pub fn random_hex(n: usize) -> Result<String> {
     let mut buf = vec![0u8; n];
-    rustls::crypto::ring::default_provider()
+    ring_provider()
         .secure_random
         .fill(&mut buf)
         .map_err(|_| AitError::new("INTERNAL", "no secure random source"))?;

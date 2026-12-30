@@ -1,5 +1,7 @@
-# Runs the quality gate on every push and pull request, and keeps the built
-# ait.exe as a downloadable artifact of the run (for 30 days).
+# Runs the quality gate on Windows and Linux on every push and pull request,
+# checks the pinned dependencies for known vulnerabilities, and keeps the
+# built ait.exe as a downloadable artifact of the run (for 30 days).
+# Actions are pinned to exact commits; Dependabot proposes the updates.
 name: CI
 
 on:
@@ -17,13 +19,17 @@ concurrency:
 
 jobs:
   gate:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Rust toolchain (stable, with rustfmt and clippy)
         run: |
@@ -36,19 +42,33 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Tests
-        run: cargo test --all-targets
+        run: cargo test --locked --all-targets
 
       - name: Release build
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Keep ait.exe as a run artifact
-        uses: actions/upload-artifact@v7
+        if: matrix.runner == 'windows-latest'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ait-windows-x64
           path: |
             target/release/ait.exe
             default.cfg
           retention-days: 30
+
+  # Fails when a crate version in Cargo.lock has a published RustSec advisory.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+
+      - name: Known vulnerabilities
+        run: cargo audit

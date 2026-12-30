@@ -16,7 +16,7 @@ use crate::error::{AitError, Result};
 use crate::output::Output;
 use serde_json::{Value, json};
 use std::fmt;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -234,16 +234,8 @@ fn handle(stream: TcpStream, tls: Arc<rustls::ServerConfig>, base: &Env) -> std:
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let conn = rustls::ServerConnection::new(tls).map_err(std::io::Error::other)?;
     let mut s = rustls::StreamOwned::new(conn, stream);
-    let (status, body) = match crate::serve::read_request(&mut s, MAX_CLI_BODY) {
-        Ok(Ok(req)) => route(&req, base),
-        Ok(Err(m)) => (
-            if m.contains("too large") {
-                "413 Payload Too Large"
-            } else {
-                "400 Bad Request"
-            },
-            error_json("BAD_REQUEST", &m),
-        ),
+    let (status, body, unread) = match answer(&mut s, base) {
+        Ok(a) => a,
         // A failed handshake or a dropped connection: nothing to answer.
         Err(_) => return Ok(()),
     };
@@ -255,16 +247,72 @@ fn handle(stream: TcpStream, tls: Arc<rustls::ServerConfig>, base: &Env) -> std:
     s.write_all(head.as_bytes())?;
     s.write_all(text.as_bytes())?;
     s.conn.send_close_notify();
-    s.flush()
+    s.flush()?;
+    if unread {
+        discard(&mut s.sock);
+    }
+    Ok(())
+}
+
+/// Reads one request and works out its answer: status, body, and whether
+/// request data was left unread. The client token is checked on the head
+/// alone, so a PC without a valid one never gets the host to hold its data;
+/// only `POST /api/cli` has a body worth reading at all.
+fn answer(s: &mut impl Read, base: &Env) -> std::io::Result<(&'static str, Value, bool)> {
+    let bad = |m: &str| {
+        let status = if m.contains("too large") {
+            "413 Payload Too Large"
+        } else {
+            "400 Bad Request"
+        };
+        (status, error_json("BAD_REQUEST", m), true)
+    };
+    let pending = match crate::serve::read_head(s)? {
+        Ok(p) => p,
+        Err(m) => return Ok(bad(&m)),
+    };
+    let has_body = pending.len > 0;
+    let path = pending.req.target.split('?').next().unwrap_or("");
+    if (pending.req.method.as_str(), path) != ("POST", "/api/cli") {
+        let (status, v) = route(&pending.req.method, path);
+        return Ok((status, v, has_body));
+    }
+    let (conn, client) = match authenticate(&pending.req, base) {
+        Ok(x) => x,
+        Err((status, v)) => return Ok((status, v, has_body)),
+    };
+    let req = match pending.read_body(s, MAX_CLI_BODY)? {
+        Ok(r) => r,
+        Err(m) => return Ok(bad(&m)),
+    };
+    let (status, v) = cli(&req, base, &conn, &client);
+    Ok((status, v, false))
+}
+
+/// Throws away what a refused client is still sending. Closing with unread
+/// data would reset the connection, and the client could lose the answer.
+/// Bounded in time and size, and never kept in memory.
+fn discard(tcp: &mut TcpStream) {
+    let _ = tcp.shutdown(std::net::Shutdown::Write);
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(1)));
+    let start = std::time::Instant::now();
+    let mut chunk = [0u8; 16 * 1024];
+    let mut left = 2 * MAX_CLI_BODY;
+    while left > 0 && start.elapsed() < Duration::from_secs(5) {
+        match tcp.read(&mut chunk) {
+            Ok(n) if n > 0 => left = left.saturating_sub(n),
+            _ => break,
+        }
+    }
 }
 
 fn error_json(code: &str, message: &str) -> Value {
     json!({"error": {"code": code, "message": message, "retryable": false}})
 }
 
-fn route(req: &crate::serve::Request, base: &Env) -> (&'static str, Value) {
-    let path = req.target.split('?').next().unwrap_or("");
-    match (req.method.as_str(), path) {
+/// Answers everything but `POST /api/cli`.
+fn route(method: &str, path: &str) -> (&'static str, Value) {
+    match (method, path) {
         ("GET", "/api/version") => (
             "200 OK",
             json!({
@@ -275,7 +323,6 @@ fn route(req: &crate::serve::Request, base: &Env) -> (&'static str, Value) {
                 "features": crate::FEATURES,
             }),
         ),
-        ("POST", "/api/cli") => cli(req, base),
         (_, "/api/version" | "/api/cli") => (
             "405 Method Not Allowed",
             error_json("METHOD", "GET /api/version or POST /api/cli"),
@@ -339,23 +386,26 @@ fn parse_body(body: &[u8]) -> std::result::Result<CliRequest, String> {
     })
 }
 
-fn cli(req: &crate::serve::Request, base: &Env) -> (&'static str, Value) {
-    let conn = match db::open(&base.db_path) {
-        Ok(c) => c,
-        Err(e) => return ("500 Internal Server Error", e.to_json()),
-    };
+/// The host's database and the name of the client the token belongs to.
+fn authenticate(
+    req: &crate::serve::Request,
+    base: &Env,
+) -> std::result::Result<(rusqlite::Connection, String), (&'static str, Value)> {
+    let conn = db::open(&base.db_path).map_err(|e| ("500 Internal Server Error", e.to_json()))?;
     let token = req.header("x-ait-client-token").unwrap_or("");
-    let client_name = match clients::authenticate(&conn, token) {
-        Ok(n) => n,
-        Err((revoked, e)) => {
-            let status = if revoked {
-                "403 Forbidden"
-            } else {
-                "401 Unauthorized"
-            };
-            return (status, e.to_json());
-        }
-    };
+    match clients::authenticate(&conn, token) {
+        Ok(name) => Ok((conn, name)),
+        Err((true, e)) => Err(("403 Forbidden", e.to_json())),
+        Err((false, e)) => Err(("401 Unauthorized", e.to_json())),
+    }
+}
+
+fn cli(
+    req: &crate::serve::Request,
+    base: &Env,
+    conn: &rusqlite::Connection,
+    client_name: &str,
+) -> (&'static str, Value) {
     let ctype = req.header("content-type").unwrap_or("");
     if !ctype.to_ascii_lowercase().starts_with("application/json") {
         return (
@@ -368,7 +418,7 @@ fn cli(req: &crate::serve::Request, base: &Env) -> (&'static str, Value) {
         Err(m) => return ("400 Bad Request", error_json("BAD_REQUEST", &m)),
     };
     let client_version = body.client.clone();
-    let mut reply = match run_cli(&conn, base, body, &client_name) {
+    let mut reply = match run_cli(conn, base, body, client_name) {
         Ok(out) => json!({"ok": true, "exit": out.exit, "json": out.json, "text": out.text}),
         Err(e) => json!({
             "ok": false,
@@ -447,7 +497,7 @@ fn run_cli(
     };
     db::touch_session(conn, &env)?;
     // Same as a local call: a failed automatic backup never blocks work.
-    let _ = crate::backup::auto(conn, &env);
+    crate::backup::auto_or_warn(conn, &env);
     crate::dispatch(&cmd, conn, &env, &a)
 }
 
