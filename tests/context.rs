@@ -245,6 +245,71 @@ fn daily_backup_and_manual_backups_with_pruning() {
 }
 
 #[test]
+fn a_failed_daily_backup_is_reported_and_retried() {
+    let t = T::new("backup_fail");
+    // A file where the backup folder should be: backups cannot be written.
+    let bk = t.write("bk", "in the way");
+    let cfg = t.write("default.cfg", "backup_dir = bk\n");
+    let at = |now: i64, args: &[&str]| {
+        let mut c = t.cmd(None, &[]);
+        c.args(["--config", &p(&cfg)]).args(args);
+        c.env("AIT_NOW_MS", now.to_string());
+        t.exec(c)
+    };
+    // The command itself works; the failure is a warning on stderr.
+    let o = at(T0, &["add", "CORE", "x"]);
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    assert_eq!(id(&o.json), "CORE-1-00");
+    assert!(o.stderr.contains("daily backup failed"), "{}", o.stderr);
+    // It is not tried (or warned about) again on every call ...
+    let o = at(T0 + MIN, &["check"]);
+    assert!(!o.stderr.contains("backup"), "{}", o.stderr);
+    // ... but check, the board and its JSON keep showing it.
+    assert_eq!(o.code, 7, "{}", o.stdout);
+    assert_eq!(o.json["problems"][0]["code"], "BACKUP");
+    let o = at(T0 + MIN, &["board"]);
+    assert!(
+        o.json["backup_error"]["message"].is_string(),
+        "{}",
+        o.stdout
+    );
+    // Still broken after 10 minutes: tried and warned again.
+    let o = at(T0 + 11 * MIN, &["list"]);
+    assert!(o.stderr.contains("daily backup failed"), "{}", o.stderr);
+    // Repaired: the same day's backup is made on the next try.
+    std::fs::remove_file(&bk).unwrap();
+    let o = at(T0 + 22 * MIN, &["check"]);
+    assert_eq!((o.code, o.stderr.as_str()), (0, ""), "{}", o.stdout);
+    let names: Vec<String> = std::fs::read_dir(&bk)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, vec!["tracker-2026-11-26.db"], "no partial files");
+    let o = at(T0 + 23 * MIN, &["board"]);
+    assert!(o.json["backup_error"].is_null(), "{}", o.stdout);
+}
+
+#[test]
+fn a_manual_backup_clears_the_failure_and_off_means_silent() {
+    let t = T::new("backup_clear");
+    let bk = t.write("bk", "in the way");
+    let cfg = t.write("default.cfg", "backup_dir = bk\n");
+    let off = t.write("off.cfg", "backup_dir = bk\nbackup_keep = 0\n");
+    let run = |cfg: &std::path::Path, args: &[&str]| {
+        let mut c = t.cmd(None, &[]);
+        c.args(["--config", &p(cfg)]).args(args);
+        c.env("AIT_NOW_MS", T0.to_string());
+        t.exec(c)
+    };
+    assert_eq!(run(&cfg, &["add", "CORE", "x"]).code, 0);
+    assert_eq!(run(&cfg, &["check"]).code, 7);
+    assert_eq!(run(&off, &["check"]).code, 0, "automatic backups are off");
+    std::fs::remove_file(&bk).unwrap();
+    assert_eq!(run(&cfg, &["backup"]).code, 0);
+    assert_eq!(run(&cfg, &["check"]).code, 0);
+}
+
+#[test]
 fn check_passes_on_clean_data_and_reports_corruption() {
     let t = T::new("check");
     t.ok(None, &["add", "CORE", "a"]);

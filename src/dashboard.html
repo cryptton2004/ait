@@ -169,6 +169,7 @@ dialog { background: var(--panel); color: var(--text); border: 1px solid var(--l
 dialog::backdrop { background: rgba(0, 0, 0, .35); }
 dialog h2 { font-size: 15px; margin: 0 0 10px; }
 #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: min(640px, calc(100vw - 32px)); background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--ok); border-radius: 8px; padding: 10px 12px; box-shadow: 0 4px 18px rgba(0,0,0,.18); z-index: 10; overflow-wrap: anywhere; }
+#backupwarn { margin: 8px 16px 0; padding: 8px 12px; background: var(--panel); border: 1px solid var(--bad); border-left: 4px solid var(--bad); border-radius: 8px; overflow-wrap: anywhere; }
 #toast.err { border-left-color: var(--bad); }
 #toast > div:first-child { white-space: pre-line; }
 #toast .code { font: 12px ui-monospace, Consolas, monospace; color: var(--muted); }
@@ -199,6 +200,7 @@ input.bad, select.bad, textarea.bad { border-color: var(--bad); box-shadow: 0 0 
   <button id="newbtn" class="primary" hidden>+ New issue</button>
   <span id="live"></span>
 </header>
+<div id="backupwarn" role="alert" hidden></div>
 <section id="panels" aria-label="Overview">
   <div class="panel" id="nextlist"><h2>Next up</h2><div id="nextbody" class="w" data-sk="next">loading…</div></div>
   <div class="panel" id="statsPanel"><h2>Flow: time in each column <select id="statsWindow" aria-label="time window" style="width:auto;font-size:12px"><option value="7d">7 days</option><option value="30d" selected>30 days</option><option value="">all time</option></select> <span class="seg" id="statsMode"><button type="button" data-m="table">Table</button><button type="button" data-m="chart">Chart</button></span></h2><div id="stats" class="w" data-sk="stats">loading…</div></div>
@@ -1366,6 +1368,9 @@ async function refreshNow() {
   const [iv, av, rv, nv, sv] = await Promise.all([get("/api/issues"), get("/api/activity?limit=" + (feedLimit + 1)), get("/api/roadmap"), get("/api/next"), get("/api/stats" + (win ? "?since=" + win : ""))]);
   renderStats(sv);
   issues = iv.issues;
+  const bw = document.getElementById("backupwarn");
+  bw.hidden = !iv.backup_error;
+  bw.textContent = iv.backup_error ? "The daily backup failed: " + iv.backup_error.message : "";
   wip = iv.wip || {};
   agentTiers = iv.agent_tiers || {};
   renderNext(nv);

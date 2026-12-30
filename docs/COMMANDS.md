@@ -152,7 +152,7 @@ Every command accepts `--json` (machine output), `--as <session>`,
 | `overview [--if-head N] [--limit N] [--notes-match "question:,answer:"]` | Everything a dashboard needs in one read-only call and one snapshot: counts per state, WIP use, the ready split (can start now / waiting on another issue / held back by, as in `board`), the build queue (`next`), and every issue in `blocked`, `decision`, `in_review`, `ready`, `idea` and `planned` (each state capped at `--limit`, default 30) plus every claimed issue, each with its claim, criteria counts, review children, who added it and which sessions moved its state. `--notes-match` takes comma-separated note prefixes and reports, per issue, the newest note starting with each. `--if-head N` answers only `{"head": N, "unchanged": true}` while nothing changed |
 | `serve [--port N] [--read-only] [--lan [--lan-port N] [--bind addr]]` | Dashboard at `http://127.0.0.1:7777/` (see below). Stop it with Ctrl+C. `--lan` (or `lan = true`) also serves other PCs over TLS (see [LAN mode](#lan-mode-several-pcs)) |
 | `remote add <name>` / `remote list` / `remote revoke <name>` | Host only: client tokens for other PCs. `add` prints a 32-character token once (only its SHA-256 is stored); a name that already has an active token is refused (`IN_USE`) until it is revoked |
-| `check [--git] [--repo dir]` | Consistency check (ids, states, types, priorities, cycles, dangling links, duplicate legacy names). `--git` reads the repository from `repo =` (or `--repo`), not the current folder, and compares first-parent merge commits on `main` whose last paragraph carries `Issue-ID: <id>` lines: `DONE_NOT_MERGED` (done, not merged, not in `git_baseline`) and `MERGED_NOT_DONE`. A finished framed parent needs no merge of its own when every non-dropped child is finished and merged (or is such a parent itself); `ship` uses the same rule |
+| `check [--git] [--repo dir]` | Consistency check (ids, states, types, priorities, cycles, dangling links, duplicate legacy names), and `BACKUP` when the last backup failed. `--git` reads the repository from `repo =` (or `--repo`), not the current folder, and compares first-parent merge commits on `main` whose last paragraph carries `Issue-ID: <id>` lines: `DONE_NOT_MERGED` (done, not merged, not in `git_baseline`) and `MERGED_NOT_DONE`. A finished framed parent needs no merge of its own when every non-dropped child is finished and merged (or is such a parent itself); `ship` uses the same rule |
 | `backup` | Backup now. A daily backup also happens automatically |
 | `export [--out f]` / `import <f>` | Readable JSONL dump and restore (into an empty database). Import validates everything first and writes nothing if anything is wrong; `IMPORT_INVALID` lists every problem in `error.details.problems` |
 | `import --issues <f> [--prefix-for feature=EPIC,…]` | Load an inventory, one JSON issue per line (see below), into an empty database |
@@ -477,7 +477,10 @@ Without `--json`, a one-line message goes to stderr.
 - SQLite in WAL mode, 5 s busy timeout, and every write in `BEGIN IMMEDIATE`.
   Ten agents writing at once just queue for a few milliseconds.
 - The first `ait` call each day writes `backups/tracker-YYYY-MM-DD.db` next to
-  the database and keeps the newest 14. To copy the database by hand, use
+  the database and keeps the newest 14. If that fails, the command still does
+  its work, but says so on stderr; `ait check` reports a `BACKUP` problem, and
+  the board and the dashboard show it until a backup succeeds. It is tried
+  again after 10 minutes (with the next `ait` call). To copy the database by hand, use
   `ait backup` or `ait export`. The `.db` file alone can be missing the latest
   writes, which live in `tracker.db-wal` until SQLite folds them in.
 - `ait export --out snapshot.jsonl` writes a sorted, readable dump. Exporting,

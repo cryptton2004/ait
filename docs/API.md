@@ -303,7 +303,7 @@ stderr, at most every 10 seconds).
 | `/api/update/status` | `{"ait", "api", "schema", "exe", "previous", "online", "updating"}`: `previous` is `{"version", "schema", "api", "exe"}` of the exe kept for a rollback (or `{"exe", "error"}`, or null); `online` is false with `update_url = off` |
 | `/api/head` | `{"head": N}` — latest event `seq`; poll this cheaply and refetch when it changes |
 | `/api/overview?if_head=&limit=&notes_match=` | same as `ait overview --json` (`notes_match` is URL-encoded: `finish+,question%3A`) |
-| `/api/issues` | `{"head", "issues": [board item], "wip": {"in_progress": N, "in_review": N, "agent.<tier>": N}}` (configured limits only; count live items yourself from `issues`). Also `"agent_tiers": {tier: model}` (the configured `agent.<tier>` keys) |
+| `/api/issues` | `{"head", "issues": [board item], "wip": {"in_progress": N, "in_review": N, "agent.<tier>": N}}` (configured limits only; count live items yourself from `issues`). Also `"agent_tiers": {tier: model}` (the configured `agent.<tier>` keys) and `"backup_error"` (`{"at", "message"}` while the last backup failed, else `null`; also in `/api/board`) |
 | `/api/issue/<ID>` | same object as `ait show --json` (50 notes) |
 | `/api/next` | `{"build": [issue], "frame": [issue]}` — top 10 of `next` and `next --frame` |
 | `/api/board` | same as `ait board --json` |
@@ -466,7 +466,8 @@ X-Ait-Client-Token: <token from `ait remote add <name>`>
   mode prints on stderr.
 - Token problems: missing or unknown token → 401, revoked → 403, both with
   `REMOTE_AUTH`. Not JSON → 415; a malformed body → 400 `BAD_REQUEST`; a body
-  over 8 MB → 413.
+  over 8 MB → 413. The token is checked before the body is read, so a request
+  without a valid one gets its 401 or 403 whatever its size.
 
 The `ait` client in remote mode adds the client-side errors
 `REMOTE_UNREACHABLE` (could not connect or finish the handshake within
@@ -520,3 +521,5 @@ answer within `remote_reply_timeout_ms`; the command may have run),
   Same day (feature `framed-ready`): blocker code `OPEN_CHILDREN` in
   `next --explain`; `rollup` lists may move a framed task or bug to
   `in_review` (and back to `planned` when a child reopens).
+  Then (2026-12-30, additive): `backup_error` in `board` and `/api/issues`,
+  problem code `BACKUP` in `ait check`.

@@ -857,3 +857,46 @@ fn without_brief_time(md: &str) -> String {
     let end = start + md[start..].find(". ").expect("stamp ends with '. '");
     format!("{}<time>{}", &md[..start], &md[end..])
 }
+
+#[test]
+fn the_token_is_checked_before_the_body_is_read() {
+    let t = T::new("lan_token_first");
+    let token = add_client(&t, "pc2");
+    let host = start_host(&t, &[], None);
+    let head = |target: &str, token: &str| {
+        format!(
+            "POST {target} HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nX-Ait-Client-Token: {token}\r\nContent-Length: 8000000\r\n\r\n"
+        )
+    };
+    // A big body is announced and never sent: a refused client is answered
+    // at once instead of the host waiting for its data.
+    let start = Instant::now();
+    let (st, v) = raw(host.lan_port, &head("/api/cli", "nope"));
+    assert_eq!((st, err_code(&v).as_str()), (401, "REMOTE_AUTH"));
+    let (st, _) = raw(host.lan_port, &head("/other", &token));
+    assert_eq!(st, 404);
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "waited for a body"
+    );
+
+    // A real client sending a large file still gets the clear answer, not
+    // a broken connection.
+    let big = "x".repeat(6_000_000);
+    let bad = Pc::new(&t, "bad", host.lan_port, "nope", "");
+    std::fs::write(bad.dir.join("big.md"), &big).unwrap();
+    let args = ["add", "CORE", "t", "--body-file", "big.md"];
+    let o = bad.json(None, &args);
+    assert_eq!((o.code, err_code(&o.json).as_str()), (2, "REMOTE_AUTH"));
+    // Too large is still too large, with a valid token.
+    let good = Pc::new(&t, "good", host.lan_port, &token, "");
+    std::fs::write(good.dir.join("big.md"), "x".repeat(9_000_000)).unwrap();
+    let o = good.json(None, &args);
+    assert_eq!(
+        err_code(&o.json),
+        "INVALID_INPUT",
+        "{}{}",
+        o.stdout,
+        o.stderr
+    );
+}

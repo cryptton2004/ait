@@ -168,9 +168,9 @@ fn run(raw: Vec<String>) -> Result<Output> {
     let conn = db::open(&env.db_path)?;
     db::touch_session(&conn, &env)?;
     if cmd != "serve" && cmd != "import" {
-        // A failed automatic backup must never block work; `ait check`
-        // and `ait backup` surface problems.
-        let _ = backup::auto(&conn, &env);
+        // A failed automatic backup must never block work: it is a warning
+        // here, and `ait check`, the board and the dashboard show it.
+        backup::auto_or_warn(&conn, &env);
     }
     dispatch(&cmd, &conn, &env, &a)
 }
